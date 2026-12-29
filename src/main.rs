@@ -1,13 +1,16 @@
 // Copyright (C) 2026 Duncan Mac-Vicar P. <duncan@mac-vicar.eu>
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Runs commands behind the fnox credential proxy in a Syd sandbox.
+//! Runs commands in a Syd sandbox, with or without the fnox credential proxy.
 //!
-//! `sydnox proxy run -- claude` starts three things, each from the one before:
+//! `sydnox run -- fnox proxy run -- claude` starts three things, each from the
+//! one before:
 //!
 //! 1. sydnox reads the fnox config and builds the sandbox rules (`run`).
 //! 2. `fnox proxy run --no-sandbox` starts the proxy, outside the sandbox.
 //! 3. sydnox again, which becomes Syd and runs the command (`launch`).
+//!
+//! Without fnox, the second step is left out.
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("sydnox needs Linux: Syd is built on seccomp and Landlock");
@@ -17,6 +20,7 @@ mod git;
 mod launch;
 mod outside;
 mod policy;
+mod profiles;
 mod run;
 
 use anyhow::{Context, Result};
@@ -50,9 +54,11 @@ fn start(args: Vec<OsString>) -> Result<()> {
         .collect::<Option<Vec<_>>>()
         .context("arguments must be valid UTF-8")?;
     let output = match cli::parse(&args)? {
-        Action::Run { globals, command } => match run::run(&globals, &command)? {},
-        Action::Fnox(args) => match run::fnox(&args)? {},
-        Action::Policy { globals } => policy::describe(&run::rules(&globals)?),
+        Action::Run(options, command) => match run::run(&options, &command)? {},
+        Action::Policy(options, command) => {
+            let fnox = cli::fnox_run(&command)?;
+            policy::describe(&run::layers(&options, fnox.as_ref())?)
+        }
         Action::Help => cli::HELP.to_string(),
         Action::Version => format!("sydnox {}\n", env!("CARGO_PKG_VERSION")),
     };

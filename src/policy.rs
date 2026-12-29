@@ -11,6 +11,7 @@
 //! working directory first, then take the protected paths back out.
 
 use crate::git::{self, GitDirs};
+use crate::profiles::{self, Layer};
 use anyhow::{Result, bail};
 use fnox::sandbox::SandboxPolicy;
 use std::collections::BTreeSet;
@@ -80,7 +81,7 @@ pub const COMPAT: &[Compat] = &[
     Compat {
         rule: "trace/allow_unsafe_env:1",
         needed_by: "the fnox proxy: Syd would remove its address, CA and placeholder variables",
-        cost: "none for secrets: fnox has already removed the real ones",
+        cost: "without fnox, the command sees the secrets in your environment",
     },
 ];
 
@@ -158,10 +159,6 @@ pub struct Extras {
     pub git: Option<GitDirs>,
     /// Sockets and terminals that belong to programs outside the sandbox.
     pub foreign: Vec<PathBuf>,
-    /// sydnox's own files.
-    pub own_files: Vec<PathBuf>,
-    /// The user's additional Syd rules.
-    pub rules: Vec<String>,
 }
 
 pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
@@ -220,9 +217,8 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
             // as ~/.claude.json.tmp.1234.
             rules.allow("all-x", &format!("{}.*", text(path)?));
         }
-        if policy.readable.is_some() {
-            parents(&mut rules, path)?;
-        }
+        // It can be in a closed folder, such as /run.
+        parents(&mut rules, path)?;
     }
 
     for pattern in FNOX_FILES {
@@ -241,6 +237,43 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
         rules.deny("all-x", &pattern(path));
     }
 
+    if let Some(git) = &extras.git {
+        for dir in [&git.dir, &git.common] {
+            rules.allow("all-x", &tree(dir)?);
+        }
+    }
+
+    network(&mut rules, policy);
+    Ok(rules.0)
+}
+
+/// Rules that come after the user's own files. Without them, a broad rule in
+/// such a file would also open files that let a command escape later: those
+/// that run code outside the sandbox, and the rules themselves.
+pub fn protect(
+    policy: &SandboxPolicy,
+    extras: &Extras,
+    store: &[PathBuf],
+    files: &[PathBuf],
+) -> Result<Vec<String>> {
+    let mut rules = Rules::default();
+    for pattern in FNOX_FILES {
+        rules.deny("all-x", pattern);
+    }
+    // Except where the settings ask to read them.
+    for path in &extras.allow_read {
+        if is_fnox_file(path) {
+            rules.allow(READ, text(path)?);
+        }
+        for pattern in FNOX_FILES {
+            let folder = text(path)?.trim_end_matches('/');
+            rules.allow(READ, &format!("{folder}{pattern}"));
+        }
+    }
+    rules.deny(WRITE, &format!("/**/{}", profiles::FILE));
+    for path in store {
+        rules.deny(WRITE, &tree(path)?);
+    }
     git_rules(&mut rules, policy, extras.git.as_ref())?;
     for pattern in MISE_FILES {
         rules.deny(WRITE, pattern);
@@ -248,7 +281,7 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
     for pattern in MISE_DIRS {
         rules.deny(MOVE, pattern);
     }
-    for path in policy.read_only.iter().chain(&extras.own_files) {
+    for path in &policy.read_only {
         rules.deny(WRITE, &tree(path)?);
     }
 
@@ -259,8 +292,9 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
         .iter()
         .map(|hidden| &hidden.path)
         .chain(&policy.read_only)
-        .chain(&extras.own_files)
         .chain(git.flat_map(|git| [&git.common, &git.dir]))
+        .chain(store)
+        .chain(files)
         .chain(&policy.writable);
     let mut fixed = BTreeSet::new();
     for path in protected {
@@ -276,23 +310,35 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
         rules.deny(MOVE, text(path)?);
     }
 
-    network(&mut rules, policy);
-    rules.0.extend(extras.rules.iter().cloned());
     Ok(rules.0)
 }
 
-/// The rules as text, with the reason above each relaxed protection.
-pub fn describe(rules: &[String]) -> String {
+/// The rules as text, with where they come from and the reason above each
+/// relaxed protection.
+pub fn describe(layers: &[Layer]) -> String {
     let mut text = String::new();
-    for rule in rules {
-        if let Some(compat) = COMPAT.iter().find(|compat| compat.rule == rule) {
-            text += &format!("# Needed by {}.\n", compat.needed_by);
-            text += &format!("# Cost: {}.\n", compat.cost);
+    for layer in layers {
+        match &layer.file {
+            Some(file) => text += &format!("\n# From {}:\n", file.display()),
+            None => text += "\n# From sydnox:\n",
         }
-        text += rule;
-        text.push('\n');
+        for rule in &layer.rules {
+            let compat = COMPAT.iter().find(|compat| compat.rule == rule);
+            if let (None, Some(compat)) = (&layer.file, compat) {
+                text += &format!("# Needed by {}.\n", compat.needed_by);
+                text += &format!("# Cost: {}.\n", compat.cost);
+            }
+            text += &profiles::visible(rule);
+            text.push('\n');
+        }
     }
     text
+}
+
+fn is_fnox_file(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.strip_prefix('.').unwrap_or(&name);
+    name.starts_with("fnox") && name.ends_with(".toml")
 }
 
 /// The rules that make one file read-only.
@@ -305,11 +351,6 @@ pub fn read_only_file(path: &Path) -> Result<[String; 2]> {
 }
 
 fn git_rules(rules: &mut Rules, policy: &SandboxPolicy, git: Option<&GitDirs>) -> Result<()> {
-    if let Some(git) = git {
-        for dir in [&git.dir, &git.common] {
-            rules.allow("all-x", &tree(dir)?);
-        }
-    }
     // Every repository in a writable folder, including ones made later.
     for path in policy.writable.iter().filter(|path| path.is_dir()) {
         let nested = format!("{}/**/.git", text(path)?);
@@ -365,7 +406,7 @@ fn network(rules: &mut Rules, policy: &SandboxPolicy) {
     }
 }
 
-/// Lets a program walk down to `path` when only some paths can be read.
+/// Lets a program walk down to `path` through folders that are closed.
 fn parents(rules: &mut Rules, path: &Path) -> Result<()> {
     for parent in path.ancestors().skip(1) {
         rules.allow("walk,stat,chdir", text(parent)?);
@@ -398,7 +439,7 @@ fn tree(path: &Path) -> Result<String> {
 
 /// `path` as it can be written in a rule. A path with characters that mean
 /// something else there is an error, not a rule that matches something else.
-fn text(path: &Path) -> Result<&str> {
+pub fn text(path: &Path) -> Result<&str> {
     let special = |c: char| "*?[]{}\\$".contains(c) || c.is_control();
     match path.to_str() {
         Some(text) if path.is_absolute() && !text.contains(special) && text.trim() == text => {

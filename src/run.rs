@@ -1,15 +1,18 @@
 // Copyright (C) 2026 Duncan Mac-Vicar P. <duncan@mac-vicar.eu>
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Runs outside the sandbox: builds the rules and starts fnox.
+//! Runs outside the sandbox: builds the rules, and starts fnox if asked to.
 
-use crate::launch;
+use crate::cli::{self, FnoxRun, Options};
+use crate::launch::{self, Plan};
 use crate::policy::{self, Extras};
+use crate::profiles::{Layer, Store};
 use crate::{git, outside};
 use anyhow::{Context, Result, anyhow};
 use fnox::commands::Cli;
-use fnox::config::Config;
-use fnox::sandbox::{SandboxBackend, SandboxPolicy};
+use fnox::config::{Config, ProxyConfig};
+use fnox::error::FnoxError;
+use fnox::sandbox::{HiddenPath, PolicyInputs, SandboxBackend, SandboxPolicy};
 use fnox::settings::Settings;
 use std::convert::Infallible;
 use std::ffi::OsStr;
@@ -18,48 +21,53 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-/// The user's own Syd rules, in the config directory.
-const RULES_FILE: &str = "sydnox/rules.syd";
+/// Starts `command` in the sandbox, or what `fnox proxy run` would start.
+pub fn run(options: &Options, command: &[String]) -> Result<Infallible> {
+    let fnox = cli::fnox_run(command)?;
+    let plan = Plan {
+        layers: layers(options, fnox.as_ref())?,
+        proxy: fnox.is_some(),
+    };
+    for file in plan.layers.iter().filter_map(|layer| layer.file.as_ref()) {
+        eprintln!("sydnox: using {}", file.display());
+    }
 
-/// Starts `command` behind the fnox proxy, in the sandbox.
-pub fn run(globals: &[String], command: &[String]) -> Result<Infallible> {
-    let rules = serde_json::to_string(&rules(globals)?)?;
     let sydnox = env::current_exe().context("cannot find sydnox's own path")?;
-    let mut fnox = Command::new("fnox");
-    fnox.args(globals)
-        .args(["proxy", "run", "--no-sandbox", "--"])
-        .arg(sydnox)
+    let (mut start, command) = match &fnox {
+        // The environment goes along, with settings such as FNOX_PROFILE.
+        Some(fnox) => {
+            let mut start = Command::new(&fnox.program);
+            start
+                .args(&fnox.options)
+                .args(["proxy", "run", "--no-sandbox", "--"])
+                .arg(sydnox);
+            if env::var_os("RUST_LOG").is_none() {
+                // fnox warns that it is not sandboxing the command. sydnox is.
+                start.env(
+                    "RUST_LOG",
+                    "fnox=info,fnox::commands::proxy=error,fnox_core=info",
+                );
+            }
+            (start, fnox.command.as_slice())
+        }
+        None => (Command::new(sydnox), command),
+    };
+    start
         .arg(launch::SUBCOMMAND)
         .args(command)
-        .env(launch::RULES_ENV, rules);
-    if env::var_os("RUST_LOG").is_none() {
-        // fnox warns that it is not sandboxing the command. sydnox is.
-        fnox.env(
-            "RUST_LOG",
-            "fnox=info,fnox::commands::proxy=error,fnox_core=info",
-        );
-    }
-    exec(fnox)
-}
-
-/// Hands the command line to fnox unchanged.
-pub fn fnox(args: &[String]) -> Result<Infallible> {
-    let mut fnox = Command::new("fnox");
-    fnox.args(args);
-    exec(fnox)
-}
-
-fn exec(mut command: Command) -> Result<Infallible> {
+        .env(launch::PLAN_ENV, serde_json::to_string(&plan)?);
     // Only returns if it fails.
-    let error = command.exec();
-    Err(anyhow!(error)).context("cannot start fnox; is it installed and in PATH?")
+    let error = start.exec();
+    let program = start.get_program().display();
+    Err(anyhow!(error)).with_context(|| format!("cannot start {program}; is it installed?"))
 }
 
-/// The Syd rules for the current directory and fnox configuration.
-pub fn rules(globals: &[String]) -> Result<Vec<String>> {
+/// All rules for the current directory, in order.
+pub fn layers(options: &Options, fnox: Option<&FnoxRun>) -> Result<Vec<Layer>> {
     // fnox parses its own options, so that profiles and config files are
     // chosen exactly as it chooses them.
-    let argv: Vec<&OsStr> = globals
+    let given = fnox.map(|fnox| fnox.options.as_slice()).unwrap_or_default();
+    let argv: Vec<&OsStr> = given
         .iter()
         .map(String::as_str)
         .chain(["proxy", "rules"])
@@ -69,24 +77,21 @@ pub fn rules(globals: &[String]) -> Result<Vec<String>> {
         .map_err(|error| anyhow!("fnox does not accept these options: {error:?}"))?;
     Settings::set_cli_layer(layer);
 
-    let config = Config::load_smart(&cli.config).context("cannot load the fnox config")?;
-    config.validate_profiles(&Config::get_profiles(&cli.profile), None)?;
-    let proxy = config
-        .proxy
-        .as_ref()
-        .context("your fnox config has no [proxy] section")?;
-    let policy = SandboxPolicy::from_environment(&cli, &config, proxy, SandboxBackend::Bwrap)
-        .context("fnox cannot work out the sandbox policy")?;
-
+    let config = if options.no_fnox_config {
+        Config::new()
+    } else {
+        load_config(&cli, fnox.is_some())?
+    };
+    let proxy = config.proxy.clone().unwrap_or_default();
+    let build = |proxy: &ProxyConfig| {
+        SandboxPolicy::from_environment(&cli, &config, proxy, SandboxBackend::Bwrap)
+            .context("fnox cannot work out the sandbox policy")
+    };
     let home = PathBuf::from(env::var_os("HOME").context("HOME is not set")?);
-    let rules_file = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| home.join(".config"))
-        .join(RULES_FILE);
-    let mut user_rules = read_rules(&rules_file)?;
-    let level = env::var("SYDNOX_LOG").unwrap_or_else(|_| "error".into());
-    user_rules.push(format!("log/level:{level}"));
+    let mut policy = build(&proxy)?;
+    if options.no_builtin_profiles {
+        show_credentials(&mut policy, &proxy, &home, build)?;
+    }
 
     let extras = Extras {
         allow_read: proxy
@@ -96,10 +101,97 @@ pub fn rules(globals: &[String]) -> Result<Vec<String>> {
             .collect(),
         git: git::discover(&policy.cwd),
         foreign: outside::sockets_and_terminals()?,
-        own_files: vec![fs::canonicalize(&rules_file).unwrap_or(rules_file)],
-        rules: user_rules,
     };
-    policy::build(&policy, &extras)
+
+    let store = Store::open()?;
+    let user = store.find(&env::current_dir()?)?;
+    let files: Vec<PathBuf> = user.iter().filter_map(|layer| layer.file.clone()).collect();
+    let mut last = policy::protect(&policy, &extras, &store.paths(), &files)?;
+    let level = env::var("SYDNOX_LOG").unwrap_or_else(|_| "error".into());
+    last.push(format!("log/level:{level}"));
+
+    let own = |rules| Layer { file: None, rules };
+    let mut layers = vec![own(policy::build(&policy, &extras)?)];
+    layers.extend(user);
+    layers.push(own(last));
+    Ok(layers)
+}
+
+/// The fnox config. Without the proxy it is fine to have none.
+fn load_config(cli: &Cli, needed: bool) -> Result<Config> {
+    let config = match Config::load_smart(&cli.config) {
+        Err(FnoxError::ConfigNotFound { .. }) if !needed => return Ok(Config::new()),
+        config => config.context("cannot load the fnox config")?,
+    };
+    if needed {
+        config.validate_profiles(&Config::get_profiles(&cli.profile), None)?;
+    }
+    Ok(config)
+}
+
+/// Takes fnox's list of credential paths out of `policy.hide`, and nothing
+/// else. `build` makes fnox's policy from other settings.
+pub fn show_credentials(
+    policy: &mut SandboxPolicy,
+    config: &ProxyConfig,
+    home: &Path,
+    build: impl Fn(&ProxyConfig) -> Result<SandboxPolicy>,
+) -> Result<()> {
+    // With nothing else to hide, that list is all there is.
+    let only_writable = ProxyConfig {
+        sandbox_allow_write: config.sandbox_allow_write.clone(),
+        ..ProxyConfig::default()
+    };
+    let listed: Vec<PathBuf> = SandboxPolicy::build(PolicyInputs {
+        cwd: policy.cwd.clone(),
+        cwd_writable: true,
+        home: home.to_path_buf(),
+        account_home: None,
+        fnox_dirs: Vec::new(),
+        fnox_files: Vec::new(),
+        environment: Vec::new(),
+        system_paths: Vec::new(),
+        config: &only_writable,
+    })
+    .hide
+    .into_iter()
+    .map(|hidden| hidden.path)
+    .collect();
+
+    // fnox drops a path from the list if its folder is there too, such as a
+    // key file in ~/.ssh. It reports those paths as read-only when the folder
+    // can be read and written.
+    let names: Vec<String> = listed
+        .iter()
+        .map(|path| policy::text(path).map(String::from))
+        .collect::<Result<_>>()?;
+    let opened = ProxyConfig {
+        sandbox_allow_read: names.clone(),
+        sandbox_allow_write: names,
+        sandbox_readable: None,
+        ..config.clone()
+    };
+    let resolved = |entries: &[String]| -> Vec<PathBuf> {
+        let paths = entries.iter();
+        paths
+            .map(|entry| resolve(entry, home, &policy.cwd))
+            .collect()
+    };
+    let denied = resolved(&config.sandbox_deny_read);
+    let allowed = resolved(&config.sandbox_allow_read);
+    let inside = build(&opened)?.read_only.into_iter().filter(|path| {
+        let in_listed = |dir: &PathBuf| path != dir && path.starts_with(dir);
+        listed.iter().any(in_listed) && !allowed.iter().any(|dir| path.starts_with(dir))
+    });
+
+    policy
+        .hide
+        .retain(|hidden| !listed.contains(&hidden.path) || denied.contains(&hidden.path));
+    policy.hide.extend(inside.map(|path| HiddenPath {
+        is_dir: path.is_dir(),
+        path,
+    }));
+    Ok(())
 }
 
 /// Resolves a path from the config as fnox does.
@@ -110,23 +202,6 @@ fn resolve(entry: &str, home: &Path, cwd: &Path) -> PathBuf {
         _ => cwd.join(entry),
     };
     fs::canonicalize(&path).unwrap_or(path)
-}
-
-/// One rule per line; empty lines and lines starting with `#` are skipped.
-fn read_rules(path: &Path) -> Result<Vec<String>> {
-    let content = match fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot read {}", path.display()));
-        }
-    };
-    Ok(content
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(String::from)
-        .collect())
 }
 
 #[cfg(test)]
@@ -145,17 +220,5 @@ mod tests {
         ] {
             assert_eq!(resolve(entry, home, cwd), Path::new(path));
         }
-    }
-
-    #[test]
-    fn reads_the_rules_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("rules.syd");
-        assert!(read_rules(&file).unwrap().is_empty());
-        fs::write(&file, "# comment\n\n  trace/allow_unsafe_filename:1\n").unwrap();
-        assert_eq!(
-            read_rules(&file).unwrap(),
-            ["trace/allow_unsafe_filename:1"]
-        );
     }
 }

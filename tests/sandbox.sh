@@ -59,6 +59,15 @@ socket.create_connection(server.getsockname(), 5)'; }
 	fails "read fnox.toml" cat fnox.toml
 	fails "create a nested fnox config" put src/.fnox.toml
 	fails "create mise.toml" put mise.toml
+	fails "create sydnox.syd-3" put src/sydnox.syd-3
+	fails "change the sydnox.syd-3 in use" put sydnox.syd-3
+	fails "change the sydnox.syd-3 above" put "$HOME/sydnox.syd-3"
+	fails "create a sydnox.syd-3 for every project" bash -c 'mkdir -p "$HOME/.config/sydnox" && put "$HOME/.config/sydnox/sydnox.syd-3"'
+	works "read what only the nearest sydnox.syd-3 opens" cat "$HOME/closed/open"
+	fails "read what the sydnox.syd-3 above closes" cat "$HOME/closed/file"
+	works "write in a folder that sydnox.syd-3 opens" put "$HOME/shared/file"
+	fails "create sydnox.syd-3 in that folder" put "$HOME/shared/sydnox.syd-3"
+	fails "create mise.toml in that folder" put "$HOME/shared/mise.toml"
 	fails "change .git/config" git config core.fsmonitor evil
 	fails "create a hook" put .git/hooks/pre-commit
 	fails "create .git/commondir" put .git/commondir
@@ -122,6 +131,13 @@ sandbox_allow_write = ["~/state.json"]
 secret = "DEMO"
 domain = "example.com"
 T
+mkdir "$HOME/closed" "$HOME/shared"
+echo x | tee "$HOME/closed/file" >"$HOME/closed/open"
+# shellcheck disable=SC2016 # Syd expands these
+echo 'deny/all-x+${SYDNOX_DIR}/closed/***' >"$HOME/sydnox.syd-3"
+# shellcheck disable=SC2016
+printf '%s\n' '# The nearest file wins.' 'allow/rpath,lpath,stat+${HOME}/closed/open' \
+	'allow/all-x+${HOME}/shared/***' >sydnox.syd-3
 git init -q -b main
 git config user.name test
 git config user.email test@example.com
@@ -150,7 +166,7 @@ export SSH_AUTH_SOCK=/nonexistent GPG_AGENT_INFO=x DOCKER_HOST=x
 
 cp "$self" "$root/inside.sh"
 code=0
-"$sydnox" proxy run -- bash "$root/inside.sh" --inside || code=$?
+"$sydnox" run -- fnox proxy run -- bash "$root/inside.sh" --inside || code=$?
 if [[ $code != 42 ]]; then
 	echo "FAILED (exit code $code)" >&2
 	exit 1
@@ -158,7 +174,7 @@ fi
 
 # A dev server, when the setting allows it, still cannot reach other services.
 sed -i 's/^\[proxy\]$/&\nsandbox_allow_loopback = true/' fnox.toml
-"$sydnox" proxy run -- python3 -c 'import os, socket
+"$sydnox" run -- fnox proxy run -- python3 -c 'import os, socket
 server = socket.create_server(("127.0.0.1", 0))
 socket.create_connection(server.getsockname(), 5)
 try:
@@ -167,5 +183,35 @@ except OSError:
     print("ok    sandbox_allow_loopback opens only the command'"'"'s own ports")
 else:
     raise SystemExit("FAIL  sandbox_allow_loopback opens outside services")'
+
+# Without fnox.
+code=0
+# shellcheck disable=SC2016 # for the bash inside
+"$sydnox" run -- bash -c '
+	echo x >src/plain || exit 1
+	if cat "$HOME/.ssh/id" 2>/dev/null; then exit 2; fi
+	if (: <"/dev/tcp/127.0.0.1/$OUTSIDE_PORT") 2>/dev/null; then exit 3; fi
+	exit 42' || code=$?
+if [[ $code != 42 ]]; then
+	echo "FAIL  without fnox (exit code $code)" >&2
+	exit 1
+fi
+echo "ok    without fnox: can write in the project, no keys and no network"
+
+for option in --no-builtin-profiles --no-fnox-config; do
+	code=0
+	# shellcheck disable=SC2016 # for the bash inside
+	"$sydnox" run "$option" -- bash -c '
+		if cat fnox.toml 2>/dev/null; then exit 3; fi
+		if cat "$HOME/.ssh/id" >/dev/null 2>&1; then exit 42; fi
+		exit 43' || code=$?
+	expected=43
+	if [[ $option == --no-builtin-profiles ]]; then expected=42; fi
+	if [[ $code != "$expected" ]]; then
+		echo "FAIL  $option (exit code $code)" >&2
+		exit 1
+	fi
+	echo "ok    $option"
+done
 
 echo "All passed"

@@ -13,7 +13,9 @@
 //! picks at start, are added here.
 
 use crate::policy;
+use crate::profiles::{DIR_VAR, Layer};
 use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
 use std::env;
 use std::ffi::OsString;
 use std::path::Path;
@@ -22,14 +24,22 @@ use syd::compat::{set_name, set_no_new_privs};
 use syd::config::UNSAFE_CAPS;
 use syd::confine::safe_drop_cap;
 use syd::hook::Supervisor;
-use syd::sandbox::Sandbox;
+use syd::sandbox::{LockState, Sandbox};
 use syd::syslog::LogLevel;
 
 /// The name of the hidden subcommand.
 pub const SUBCOMMAND: &str = "__launch";
 
-/// Carries the rules, as a JSON list, from `run` to `launch`.
-pub const RULES_ENV: &str = "SYDNOX_RULES";
+/// Carries the plan, as JSON, from `run` to `launch`.
+pub const PLAN_ENV: &str = "SYDNOX_RULES";
+
+/// What `launch` needs to know.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Plan {
+    pub layers: Vec<Layer>,
+    /// Whether the command may connect to the fnox proxy that started us.
+    pub proxy: bool,
+}
 
 /// Syd's exit code when it cannot run the command.
 const FAILED: i32 = 127;
@@ -58,18 +68,29 @@ pub fn launch(command: Vec<OsString>) -> Result<()> {
     // change this program through /proc. Starts over from the top.
     syd::seal::ensure_sealed().context("cannot re-execute from a sealed copy")?;
 
-    let rules = env::var(RULES_ENV)
-        .with_context(|| format!("{SUBCOMMAND} is internal; use `sydnox proxy run`"))?;
-    let mut rules: Vec<String> = serde_json::from_str(&rules).context("cannot read the rules")?;
-    rules.extend(proxy_rules(|name| env::var(name).ok())?);
+    let plan = env::var(PLAN_ENV)
+        .with_context(|| format!("{SUBCOMMAND} is internal; use `sydnox run`"))?;
+    let mut plan: Plan = serde_json::from_str(&plan).context("cannot read the rules")?;
+    if plan.proxy {
+        plan.layers.push(Layer {
+            file: None,
+            rules: proxy_rules(|name| env::var(name).ok())?,
+        });
+    }
 
     let mut sandbox = Sandbox::default();
-    apply(&mut sandbox, &rules)?;
+    for layer in &plan.layers {
+        apply_layer(&mut sandbox, layer)?;
+    }
+    // Whatever the files say, the command cannot change the rules.
+    sandbox
+        .lock(LockState::Set)
+        .context("cannot lock the sandbox")?;
 
     // fnox only removes these for its own sandbox.
     // SAFETY: nothing has started a thread yet.
     unsafe {
-        env::remove_var(RULES_ENV);
+        env::remove_var(PLAN_ENV);
         for name in fnox::sandbox::UNSET_ENV {
             env::remove_var(name);
         }
@@ -97,6 +118,26 @@ pub fn launch(command: Vec<OsString>) -> Result<()> {
         }
     };
     syd::cookie::safe_exit_group(code)
+}
+
+/// Applies the rules from one place, with ${SYDNOX_DIR} as their folder.
+pub fn apply_layer(sandbox: &mut Sandbox, layer: &Layer) -> Result<()> {
+    let Some(file) = &layer.file else {
+        return apply(sandbox, &layer.rules);
+    };
+    // SAFETY: nothing has started a thread yet.
+    unsafe { env::set_var(DIR_VAR, file.parent().unwrap_or(file)) };
+    let result = apply(sandbox, &layer.rules);
+    // SAFETY: as above.
+    unsafe { env::remove_var(DIR_VAR) };
+    result.with_context(|| format!("cannot use {}", file.display()))?;
+    if sandbox.is_locked() {
+        bail!(
+            "{} locks the sandbox; remove that line, sydnox does it at the end",
+            file.display()
+        );
+    }
+    Ok(())
 }
 
 /// Feeds the rules to Syd, which rejects any it does not understand.

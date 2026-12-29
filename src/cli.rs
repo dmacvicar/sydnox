@@ -2,33 +2,88 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Works out what a command line asks for.
-//!
-//! sydnox takes fnox's own arguments. It only needs to recognise
-//! `proxy run` and split off the command to sandbox; fnox parses the rest.
 
 use anyhow::{Result, bail};
+use std::path::Path;
 
 /// What to do with a command line.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
-    /// `fnox [globals] proxy run -- command`, sandboxed by sydnox.
-    Run {
-        /// fnox's global options, as given.
-        globals: Vec<String>,
-        command: Vec<String>,
-    },
-    /// Print the rules `Run` would use.
-    Policy {
-        globals: Vec<String>,
-    },
-    /// Anything else goes to fnox unchanged.
-    Fnox(Vec<String>),
+    /// Run a command in the sandbox.
+    Run(Options, Vec<String>),
+    /// Print the rules `Run` would use. The command may be empty.
+    Policy(Options, Vec<String>),
     Help,
     Version,
 }
 
-/// fnox's global options that take a value.
-const GLOBALS_WITH_VALUE: &[&str] = &[
+/// What to leave out of the rules.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Ignore what the fnox config says about the sandbox.
+    pub no_fnox_config: bool,
+    /// Do not hide the usual places for credentials.
+    pub no_builtin_profiles: bool,
+}
+
+/// `fnox [options] proxy run [options] -- command`.
+///
+/// fnox must stay outside the sandbox: it needs the secrets and the network,
+/// and whatever it can reach in there, the command can reach too.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FnoxRun {
+    /// `fnox`, as given.
+    pub program: String,
+    /// fnox's options, as given.
+    pub options: Vec<String>,
+    pub command: Vec<String>,
+}
+
+pub fn parse(args: &[String]) -> Result<Action> {
+    let Some((name, rest)) = args.split_first() else {
+        return Ok(Action::Help);
+    };
+    match name.as_str() {
+        "help" | "-h" | "--help" => Ok(Action::Help),
+        "-V" | "--version" => Ok(Action::Version),
+        "run" | "policy" => {
+            let Some((options, command)) = parse_options(rest)? else {
+                return Ok(Action::Help);
+            };
+            if name == "policy" {
+                return Ok(Action::Policy(options, command));
+            }
+            if command.is_empty() {
+                bail!("no command given; try `sydnox run -- bash`");
+            }
+            Ok(Action::Run(options, command))
+        }
+        _ => bail!("unknown command `{name}`; see `sydnox --help`"),
+    }
+}
+
+/// Splits sydnox's options from the command. None if they ask for help.
+fn parse_options(args: &[String]) -> Result<Option<(Options, Vec<String>)>> {
+    let mut options = Options::default();
+    let mut args = args.iter();
+    let command = loop {
+        let rest = args.as_slice();
+        match args.next().map(String::as_str) {
+            Some("--no-fnox-config") => options.no_fnox_config = true,
+            Some("--no-builtin-profiles") => options.no_builtin_profiles = true,
+            Some("-h" | "--help") => return Ok(None),
+            Some("--") => break args.as_slice(),
+            Some(option) if option.starts_with('-') => {
+                bail!("unknown option `{option}`; see `sydnox --help`")
+            }
+            _ => break rest,
+        }
+    };
+    Ok(Some((options, command.to_vec())))
+}
+
+/// fnox's options that take a value.
+const FNOX_OPTIONS_WITH_VALUE: &[&str] = &[
     "-c",
     "--config",
     "-P",
@@ -38,14 +93,14 @@ const GLOBALS_WITH_VALUE: &[&str] = &[
     "--write-profile",
 ];
 
-/// The number of leading arguments that are options (and their values).
+/// The number of leading arguments that are fnox's options (and their values).
 fn leading_options(args: &[String]) -> usize {
     let mut index = 0;
     while let Some(arg) = args.get(index) {
         if arg == "--" || !arg.starts_with('-') || arg == "-" {
             break;
         }
-        index += if GLOBALS_WITH_VALUE.contains(&arg.as_str()) {
+        index += if FNOX_OPTIONS_WITH_VALUE.contains(&arg.as_str()) {
             2
         } else {
             1
@@ -54,87 +109,79 @@ fn leading_options(args: &[String]) -> usize {
     index.min(args.len())
 }
 
-pub fn parse(args: &[String]) -> Result<Action> {
-    // `sydnox fnox proxy run ...` is the same as `sydnox proxy run ...`.
-    let args = match args.first().map(String::as_str) {
-        Some("fnox") => &args[1..],
-        None | Some("help" | "-h" | "--help") => return Ok(Action::Help),
-        Some("-V" | "--version") => return Ok(Action::Version),
-        _ => args,
+/// Recognises `fnox proxy run`. None for any other command.
+pub fn fnox_run(command: &[String]) -> Result<Option<FnoxRun>> {
+    let Some((program, args)) = command.split_first() else {
+        return Ok(None);
     };
-
-    let split = leading_options(args);
-    let (globals, rest) = args.split_at(split);
-    match rest.first().map(String::as_str) {
-        Some("policy") => {
-            if rest.len() > 1 {
-                bail!("`sydnox policy` takes no arguments; put fnox options before `policy`");
-            }
-            Ok(Action::Policy {
-                globals: globals.to_vec(),
-            })
-        }
-        Some("proxy") => parse_proxy(args, globals, &rest[1..]),
-        _ => Ok(Action::Fnox(args.to_vec())),
+    if Path::new(program).file_name() != Some("fnox".as_ref()) {
+        return Ok(None);
     }
-}
-
-fn parse_proxy(args: &[String], globals: &[String], rest: &[String]) -> Result<Action> {
-    let split = leading_options(rest);
-    if rest.get(split).map(String::as_str) != Some("run") {
-        return Ok(Action::Fnox(args.to_vec()));
-    }
-    let mut globals = globals.to_vec();
-    globals.extend_from_slice(&rest[..split]);
-
-    let rest = &rest[split + 1..];
-    let split = leading_options(rest);
-    let (options, command) = rest.split_at(split);
-    if options.iter().any(|arg| arg == "-h" || arg == "--help") {
-        return Ok(Action::Fnox(args.to_vec()));
-    }
-    for option in options {
-        match option.as_str() {
-            // sydnox always passes this itself.
-            "--no-sandbox" => {}
-            option if option == "--sandbox" || option.starts_with("--sandbox-backend") => {
-                bail!(
-                    "{option} asks for fnox's own sandbox, which cannot be combined with \
-                     sydnox's; run fnox directly to use it"
-                )
-            }
-            _ => globals.push(option.to_string()),
+    let mut given = Vec::new();
+    let mut rest = args;
+    for name in ["proxy", "run"] {
+        let (options, after) = rest.split_at(leading_options(rest));
+        given.extend_from_slice(options);
+        match after.split_first() {
+            Some((first, after)) if first == name => rest = after,
+            _ => return Ok(None),
         }
     }
-    let command = match command.first().map(String::as_str) {
-        Some("--") => &command[1..],
+    let (options, command) = rest.split_at(leading_options(rest));
+    given.extend_from_slice(options);
+    if given.iter().any(|arg| arg == "-h" || arg == "--help") {
+        return Ok(None);
+    }
+    for option in &given {
+        if option == "--sandbox" || option.starts_with("--sandbox-backend") {
+            bail!(
+                "{option} asks for fnox's own sandbox, which cannot be combined with sydnox's; \
+                 leave out one of them"
+            );
+        }
+    }
+    // sydnox always passes this itself.
+    given.retain(|option| option != "--no-sandbox");
+    let command = match command.split_first() {
+        Some((first, after)) if first == "--" => after,
         _ => command,
     };
     if command.is_empty() {
-        bail!("no command given; try `sydnox proxy run -- bash`");
+        bail!("no command given; try `sydnox run -- fnox proxy run -- bash`");
     }
-    Ok(Action::Run {
-        globals,
+    Ok(Some(FnoxRun {
+        program: program.clone(),
+        options: given,
         command: command.to_vec(),
-    })
+    }))
 }
 
 pub const HELP: &str = "\
-sydnox: run a command behind the fnox credential proxy, sandboxed by Syd
+sydnox: run a command in a Syd sandbox, with or without the fnox credential proxy
 
 Usage:
-  sydnox [FNOX OPTIONS] proxy run [--] COMMAND [ARGS]...
-  sydnox [FNOX OPTIONS] policy
-  sydnox FNOX COMMAND...
+  sydnox run [OPTIONS] [--] COMMAND [ARGS]...
+  sydnox run [OPTIONS] [--] fnox [FNOX OPTIONS] proxy run [--] COMMAND [ARGS]...
+  sydnox policy [OPTIONS] [[--] COMMAND [ARGS]...]
 
-  proxy run   Start the fnox proxy and run COMMAND in the Syd sandbox
-  policy      Print the sandbox rules for the current directory and exit
+  run      Run COMMAND in the sandbox. It has no network. With `fnox proxy run`,
+           fnox runs outside the sandbox, and COMMAND inside can reach its proxy.
+  policy   Print the sandbox rules for the current directory and exit.
+           Give the same command as for `run` if it has fnox options.
 
-Any other command is passed to fnox and is NOT sandboxed by sydnox.
-A leading `fnox` is ignored: `sydnox fnox proxy run -- claude` also works.
+Options:
+  --no-fnox-config        Ignore the sandbox_* settings in the fnox config, and do
+                          not hide the key files it names. fnox still reads it.
+  --no-builtin-profiles   Do not hide the usual places for credentials, such as
+                          ~/.ssh and ~/.aws. Still protected: fnox's own files,
+                          /run, Git hooks and config, and mise config.
 
-Settings come from [proxy] in your fnox config, as for fnox's own sandbox.
-Extra Syd rules are read from ~/.config/sydnox/rules.syd, if it exists.
+Rules, where the last one that matches wins:
+  1. sydnox's own, with the sandbox_* settings from [proxy] in the fnox config
+  2. ~/.config/sydnox/sydnox.syd-3
+  3. sydnox.syd-3 in each folder, from / down to the current one
+  4. what a command could escape with: sydnox.syd-3, Git hooks and config, mise
+     config and fnox*.toml stay protected
 
 Environment:
   SYDNOX_LOG   Syd's log level (default: error; `warn` shows what was denied)
@@ -148,69 +195,100 @@ mod tests {
         line.split_whitespace().map(String::from).collect()
     }
 
-    fn run(line: &str) -> (String, String) {
-        match parse(&args(line)).unwrap() {
-            Action::Run { globals, command } => (globals.join(" "), command.join(" ")),
-            other => panic!("{line}: {other:?}"),
-        }
+    fn fnox(line: &str) -> (String, String) {
+        let run = fnox_run(&args(line)).unwrap().expect(line);
+        assert!(run.program.ends_with("fnox"));
+        (run.options.join(" "), run.command.join(" "))
     }
 
     #[test]
     fn finds_the_command() {
-        for line in [
-            "proxy run -- claude -c",
-            "proxy run claude -c",
-            "fnox proxy run -- claude -c",
-            "proxy run --no-sandbox -- claude -c",
-        ] {
-            assert_eq!(run(line), (String::new(), "claude -c".into()), "{line}");
+        for line in ["run -- make -j", "run make -j"] {
+            let expected = Action::Run(Options::default(), args("make -j"));
+            assert_eq!(parse(&args(line)).unwrap(), expected, "{line}");
         }
+        let expected = Action::Policy(Options::default(), Vec::new());
+        assert_eq!(parse(&args("policy")).unwrap(), expected);
+        assert!(parse(&args("run")).is_err());
+        assert!(parse(&args("run --")).is_err());
     }
 
     #[test]
-    fn keeps_global_options_wherever_fnox_takes_them() {
-        for line in [
-            "-P vibe proxy run -- pi",
-            "proxy -P vibe run -- pi",
-            "proxy run -P vibe -- pi",
-        ] {
-            assert_eq!(run(line), ("-P vibe".into(), "pi".into()), "{line}");
-        }
-        // A value that looks like a command is still a value.
-        assert_eq!(run("-P proxy proxy run pi").0, "-P proxy");
+    fn options_come_before_the_command() {
+        let line = "run --no-fnox-config --no-builtin-profiles pi --no-fnox-config";
+        let options = Options {
+            no_fnox_config: true,
+            no_builtin_profiles: true,
+        };
+        let expected = Action::Run(options, args("pi --no-fnox-config"));
+        assert_eq!(parse(&args(line)).unwrap(), expected);
+        assert_eq!(parse(&args("run --help")).unwrap(), Action::Help);
+        assert!(parse(&args("run --no-fnox-confg -- pi")).is_err());
     }
 
     #[test]
-    fn options_of_the_command_are_not_ours() {
-        assert_eq!(run("proxy run -- pi --sandbox").1, "pi --sandbox");
-        assert_eq!(run("proxy run pi --sandbox").1, "pi --sandbox");
-    }
-
-    #[test]
-    fn refuses_the_native_sandbox() {
-        for line in [
-            "proxy run --sandbox -- pi",
-            "proxy run --sandbox-backend landlock -- pi",
-            "proxy run --sandbox-backend=bwrap -- pi",
-        ] {
+    fn other_commands_are_errors() {
+        for line in ["proxy run -- pi", "get FOO", "-P x run -- pi"] {
             assert!(parse(&args(line)).is_err(), "{line}");
         }
     }
 
     #[test]
-    fn refuses_an_empty_command() {
-        assert!(parse(&args("proxy run")).is_err());
-        assert!(parse(&args("proxy run --")).is_err());
+    fn finds_the_command_behind_fnox() {
+        for line in [
+            "fnox proxy run -- claude -c",
+            "fnox proxy run claude -c",
+            "/usr/bin/fnox proxy run -- claude -c",
+            "fnox proxy run --no-sandbox -- claude -c",
+        ] {
+            assert_eq!(fnox(line), (String::new(), "claude -c".into()), "{line}");
+        }
     }
 
     #[test]
-    fn everything_else_goes_to_fnox() {
-        for line in ["get FOO", "proxy rules", "exec -- env", "-P x list"] {
-            assert_eq!(parse(&args(line)).unwrap(), Action::Fnox(args(line)));
+    fn keeps_fnox_options_wherever_fnox_takes_them() {
+        for line in [
+            "fnox -P vibe proxy run -- pi",
+            "fnox proxy -P vibe run -- pi",
+            "fnox proxy run -P vibe -- pi",
+        ] {
+            assert_eq!(fnox(line), ("-P vibe".into(), "pi".into()), "{line}");
         }
-        assert_eq!(
-            parse(&args("fnox get FOO")).unwrap(),
-            Action::Fnox(args("get FOO"))
-        );
+        // A value that looks like a command is still a value.
+        assert_eq!(fnox("fnox -P proxy proxy run pi").0, "-P proxy");
+    }
+
+    #[test]
+    fn options_of_the_command_are_not_fnox_options() {
+        assert_eq!(fnox("fnox proxy run -- pi --sandbox").1, "pi --sandbox");
+        assert_eq!(fnox("fnox proxy run pi --sandbox").1, "pi --sandbox");
+    }
+
+    #[test]
+    fn other_programs_stay_in_the_sandbox() {
+        for line in [
+            "make",
+            "fnox",
+            "fnox get FOO",
+            "fnox proxy rules",
+            "fnox proxy run --help",
+            "myfnox proxy run -- pi",
+            "sh -c fnox proxy run",
+        ] {
+            assert_eq!(fnox_run(&args(line)).unwrap(), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn refuses_fnox_with_its_own_sandbox_or_no_command() {
+        for line in [
+            "fnox proxy run --sandbox -- pi",
+            "fnox proxy run --sandbox-backend landlock -- pi",
+            "fnox proxy run --sandbox-backend=bwrap -- pi",
+            "fnox proxy run",
+            "fnox proxy run --",
+        ] {
+            assert!(fnox_run(&args(line)).is_err(), "{line}");
+        }
     }
 }

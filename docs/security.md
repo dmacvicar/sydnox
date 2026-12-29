@@ -2,9 +2,11 @@
 
 sydnox limits what a command can do with your account while it runs, and what it can leave behind for you to run later. It assumes the command may be hostile, for example an agent that followed instructions in a web page.
 
-It relies on fnox to keep credentials out of the command's environment, and on Syd and the kernel to enforce the rules. It has not been audited.
+It relies on fnox to keep credentials out of the command's environment, if you use it, and on Syd and the kernel to enforce the rules. It has not been audited.
 
 ## How it starts
+
+`sydnox run -- fnox proxy run -- COMMAND` starts these, each from the one before:
 
 ```
 sydnox                                reads the fnox config, builds the rules
@@ -13,25 +15,42 @@ sydnox                                reads the fnox config, builds the rules
       └─ command                      sandboxed, with everything it starts
 ```
 
-The proxy is outside the sandbox. If the config cannot be read, or Syd rejects a rule or cannot start, the command does not run.
+fnox is outside the sandbox. It has to be: the sandbox closes the network and hides the secrets, and what is open to fnox inside would be open to the command too. sydnox only does this for `fnox proxy run`, and only if that is the command itself, not something in a script.
+
+`sydnox run -- COMMAND` leaves out the fnox step. sydnox becomes Syd directly.
+
+If the fnox config or a `sydnox.syd-3` cannot be read, or Syd rejects a rule or cannot start, the command does not run.
+
+## Which rule wins
+
+The last rule that matches. The order is:
+
+1. sydnox's own rules, with the `sandbox_*` settings from the fnox config.
+2. `~/.config/sydnox/sydnox.syd-3`.
+3. `sydnox.syd-3` in each folder from `/` down to the current one.
+4. The protections marked with \* below, the proxy's port, and its CA file as read-only.
+
+Then sydnox locks the sandbox, so the command cannot change the rules.
+
+Your own files (2 and 3) can open anything in the first group, including `~/.ssh` and `/run`. For a path in a closed folder, sydnox also lets the command pass through the folders above it, but not list them or see what else is there. They cannot open the last group. That way a broad rule such as `allow/all-x+${SYDNOX_DIR}/***` does not also open Git hooks.
 
 ## What the command can do
 
 - **Read** everything except what is listed below.
 - **Write** the working directory, `sandbox_allow_write`, `/tmp`, `/var/tmp`, `/dev/shm`, and the repository's Git folder if it is elsewhere.
-- **Connect** to the fnox proxy, and nowhere else.
+- **Connect** to the fnox proxy, and nowhere else. Without `fnox proxy run`, nowhere at all.
 
 ## What is protected
 
-**Hidden.** The credential paths that fnox's own sandbox hides (they come from the fnox library), fnox's directories and key files, any `fnox*.toml` or `.fnox*.toml`, `/run`, and devices other than the basic ones.
+**Hidden.** The credential paths that fnox's own sandbox hides (they come from the fnox library), fnox's directories and key files, any `fnox*.toml` or `.fnox*.toml`\*, `/run`, and devices other than the basic ones.
 
-**Read-only inside writable folders**, whether or not they exist yet:
+**Read-only inside writable folders**\*, whether or not they exist yet:
 
 - `config`, `config.worktree`, `commondir`, `hooks` and submodule config of every Git repository.
 - mise config files, because mise runs tasks and hooks from them.
-- `~/.config/sydnox/rules.syd`.
+- `sydnox.syd-3` in any folder, and all of `~/.config/sydnox`.
 
-A folder that holds a protected file cannot be moved or removed. Otherwise a command could move `.git` away, edit `config` there, and move it back.
+A folder that holds a protected file cannot be moved or removed\*. Otherwise a command could move `.git` away, edit `config` there, and move it back.
 
 **Closed.** Sockets in the temporary folders and terminals that existed when the command started, and the usual places for X11, tmux and ssh-agent. Through those a command could act outside the sandbox.
 
@@ -44,7 +63,21 @@ A folder that holds a protected file cannot be moved or removed. Otherwise a com
 - **Sockets created later** elsewhere in `/tmp` by programs outside the sandbox are reachable.
 - **`/tmp` is shared.** The command can read and change your other temporary files there.
 - **Readable files.** The command can read the rest of your home, and send it to any host the proxy allows.
-- **`~/.config/sydnox/rules.syd`** can switch off any protection.
+- **A `sydnox.syd-3` you did not write.** sydnox uses it without asking. The command cannot create or change one on disk, but it can commit one with Git, and it appears when you merge or check out that commit. A cloned repository can also bring one. It can open your keys and the network, or run a command outside the sandbox with Syd's `cmd/exec`. sydnox prints the files it uses when it starts; look at the ones in projects from others.
+- **The `sandbox_*` settings in a project's `fnox.toml`** arrive the same way, and can open any path. `--no-fnox-config` ignores them.
+- **Git repositories in folders that only a `sydnox.syd-3` opens.** Their hooks and config are writable. Use `sandbox_allow_write` for such a folder.
+- **Secrets in the environment without fnox.** `sydnox run -- COMMAND` passes on your shell's variables. The command has no network, but it can write them to a file.
+
+## What the options turn off
+
+| Option | What the command can read then |
+| --- | --- |
+| `--no-builtin-profiles` | The credential paths from the fnox library, such as `~/.ssh`. Not fnox's own files, key files that the fnox config names, or paths in `sandbox_deny_read`, even inside those folders. |
+| `--no-fnox-config` | Key files that only the fnox config names, if they are not in a hidden folder. Paths in `sandbox_deny_read`. |
+
+sydnox only knows the key files that the fnox config names for the profile in use, or that `FNOX_AGE_KEY_FILE` or `--age-key-file` names. fnox also uses some places without naming them, such as `~/.password-store`, `~/.aws` and `~/.kube`. `--no-builtin-profiles` opens those. If your fnox secrets depend on one, add it to `sandbox_deny_read`.
+
+They only work on the command line, so a project cannot turn them on.
 
 ## Syd protections that are off
 
@@ -56,7 +89,7 @@ Syd's defaults are stricter. These are off because common tools do not run with 
 | `allow_unsafe_exec_memory` | Node, Java, Python's ctypes: they generate code in memory | a bug in a program the command runs is easier to exploit |
 | `allow_unsafe_exec_nopie` | Claude Code: it is not a position-independent executable | a bug in a program the command runs is easier to exploit |
 | `allow_unsafe_exec_libc` | rustc and other relocatable programs: glibc's secure mode ignores $ORIGIN | LD_PRELOAD and LD_LIBRARY_PATH work inside the sandbox |
-| `allow_unsafe_env` | the fnox proxy: Syd would remove its address, CA and placeholder variables | none for secrets: fnox has already removed the real ones |
+| `allow_unsafe_env` | the fnox proxy: Syd would remove its address, CA and placeholder variables | without fnox, the command sees the secrets in your environment |
 
 ## Reporting a problem
 

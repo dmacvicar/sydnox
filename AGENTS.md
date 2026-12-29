@@ -1,9 +1,10 @@
 # sydnox
 
-Runs `fnox proxy run` commands in a Syd sandbox. See `README.md`, `docs/security.md` and `CONTRIBUTING.md`.
+Runs commands in a Syd sandbox, with or without `fnox proxy run`. See `README.md`, `docs/security.md` and `CONTRIBUTING.md`.
 
-- `src/cli.rs`: which commands are sandboxed. `src/run.rs`: outside the sandbox. `src/launch.rs`: becomes Syd.
-- `src/policy.rs`: the rules. The last matching rule wins, so order matters.
+- `src/cli.rs`: the command line, and what counts as `fnox proxy run`. `src/run.rs`: outside the sandbox. `src/launch.rs`: becomes Syd.
+- `src/policy.rs`: the rules. `src/profiles.rs`: the user's `sydnox.syd-3` files. The last matching rule wins, so order matters: `build`, then the user's files, then `protect`.
+- Only what a command could escape with belongs in `protect`. The user can open everything else.
 - Turn off a Syd protection only in `COMPAT` in `src/policy.rs`, with what needs it and what it costs.
 - If something fails before the command starts, stop. Never run it unsandboxed.
 - Hidden paths come from the `fnox` crate. Do not copy its list.
