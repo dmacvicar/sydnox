@@ -156,7 +156,7 @@ Run it again with `SYDNOX_LOG=warn` to see what Syd refused, and `sydnox policy`
 - Connecting to X11, Wayland, tmux, D-Bus or Docker.
 - Any network access without `fnox proxy run`.
 
-[docs/security.md](docs/security.md) says what is protected and what is not, and which rules differ from fnox's own sandbox. `sydnox policy` marks those with `# Not in fnox`.
+[docs/security.md](docs/security.md) says what is protected and what is not, and which rules differ from fnox's own sandbox. `sydnox policy` marks those with `# Not in fnox` or `# Looser than fnox`.
 
 ## License
 

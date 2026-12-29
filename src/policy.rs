@@ -140,6 +140,9 @@ pub const HIDDEN: &[Hidden] = &[
 /// Marks rules in `sydnox policy` that fnox's own sandbox does not have.
 const NOT_IN_FNOX: &str = "# Not in fnox: ";
 
+/// Marks rules in `sydnox policy` that allow more than fnox's own sandbox.
+const LOOSER: &str = "# Looser than fnox: ";
+
 /// Devices every program may use, as in fnox's bwrap sandbox.
 const DEVICES: &[&str] = &[
     "/dev/null",
@@ -251,9 +254,11 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
         rules.allow(READ, "/proc/***");
     }
     rules.deny(WRITE, "/***");
+    rules.looser_than_fnox("the machine's own temporary folders, not empty ones");
     for dir in TEMP {
         rules.allow("all-x", &format!("{dir}/***"));
     }
+    rules.0.push("#".into());
     rules.allow("wpath", "/proc/self/***");
     rules.allow("wpath", "/proc/thread-self/***");
 
@@ -282,7 +287,9 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
         if path.is_file() {
             // Programs save a file by renaming a temporary one over it, such
             // as ~/.claude.json.tmp.1234.
+            rules.looser_than_fnox("the same name with a suffix, to save the file");
             rules.allow("all-x", &format!("{}.*", text(path)?));
+            rules.0.push("#".into());
         }
         // It can be in a closed folder, such as /run.
         parents(&mut rules, path)?;
@@ -310,10 +317,13 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
         rules.deny("all-x", &pattern(path));
     }
 
+    rules.0.push("#".into());
     if let Some(git) = &extras.git {
+        rules.looser_than_fnox("the Git folder, also when it is outside the current folder");
         for dir in [&git.dir, &git.common] {
             rules.allow("all-x", &tree(dir)?);
         }
+        rules.0.push("#".into());
     }
 
     network(&mut rules, policy);
@@ -520,6 +530,11 @@ impl Rules {
     /// Says what the next rules add to fnox's own sandbox.
     fn not_in_fnox(&mut self, what: &str) {
         self.0.push(format!("{NOT_IN_FNOX}{what}."));
+    }
+
+    /// Says what the next rules allow that fnox's own sandbox does not.
+    fn looser_than_fnox(&mut self, what: &str) {
+        self.0.push(format!("{LOOSER}{what}."));
     }
 
     fn allow(&mut self, access: &str, target: &str) {

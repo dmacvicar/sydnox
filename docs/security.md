@@ -56,7 +56,7 @@ A folder that holds a protected file cannot be moved or removed\*. Otherwise a c
 
 ## What differs from fnox's own sandbox
 
-sydnox takes the hidden paths and the `sandbox_*` settings from fnox. These rules are its own. `sydnox policy` marks them with `# Not in fnox`.
+sydnox takes the hidden paths and the `sandbox_*` settings from fnox. These rules are its own. `sydnox policy` marks them with `# Not in fnox` or `# Looser than fnox`.
 
 **Stricter:**
 
@@ -81,9 +81,10 @@ sydnox takes the hidden paths and the `sandbox_*` settings from fnox. These rule
 - `/tmp` is the machine's own. fnox's bwrap sandbox gives the command an empty one. sydnox closes the sockets that others have there instead.
 - The Git folder of a linked worktree is writable, so that commits work.
 - For a file in `sandbox_allow_write`, names that add a suffix are writable too.
-- `~/.claude`, `~/.codex` and `~/.pi` are readable, as in fnox, because those agents need their login. Any command in the sandbox can read it.
 
 To open one of the paths in the table, use `sandbox_allow_read` or a `sydnox.syd-3`. `--no-builtin-profiles` opens all of them, and fnox's list.
+
+As in fnox, `~/.claude`, `~/.codex` and `~/.pi` are readable, because those agents need their login. Any command in the sandbox can read it.
 
 ## Known gaps
 

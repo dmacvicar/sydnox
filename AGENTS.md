@@ -8,6 +8,6 @@ Runs commands in a Syd sandbox, with or without `fnox proxy run`. See `README.md
 - Turn off a Syd protection only in `COMPAT` in `src/policy.rs`, with what needs it and what it costs.
 - If something fails before the command starts, stop. Never run it unsandboxed.
 - Hidden paths come from the `fnox` crate. Do not copy its list. More paths go in `HIDDEN` in `src/policy.rs`.
-- A rule that fnox's own sandbox does not have is marked with `not_in_fnox` and listed in `docs/security.md`.
+- A rule that fnox's own sandbox does not have is marked with `not_in_fnox`, or `looser_than_fnox` if it allows more, and listed in `docs/security.md`.
 - Update `docs/security.md` when a protection or a known gap changes.
 - Inside a Syd sandbox, `tests/sandbox.sh` cannot run and `mise.toml` cannot be created. Ask the user to do it.
