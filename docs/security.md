@@ -52,7 +52,7 @@ Your own files (2 and 3) can open anything in the first group, including `~/.ssh
 
 A folder that holds a protected file cannot be moved or removed\*. Otherwise a command could move `.git` away, edit `config` there, and move it back.
 
-**Closed.** Sockets in the temporary folders and terminals that existed when the command started, and the usual places for X11, tmux and ssh-agent. Through those a command could act outside the sandbox.
+**Closed.** Sockets in the temporary folders and other terminals that existed when the command started, and the usual places for X11, tmux and ssh-agent. Through those a command could act outside the sandbox.
 
 ## Known gaps
 
@@ -81,7 +81,15 @@ They only work on the command line, so a project cannot turn them on.
 
 ## Syd protections that are off
 
-Syd's defaults are stricter. These are off because common tools do not run with them. The list is `COMPAT` in `src/policy.rs`, and nothing else relaxes Syd.
+Syd's defaults are stricter. sydnox starts from Syd's `off` profile and turns on the rules for files and the network, and the one that refuses `io_uring`. These parts of Syd stay off:
+
+- limits on file system types, on memory and on the number of processes
+- extra rules for `ioctl`. Syd still refuses the dangerous ones, such as typing into the terminal.
+- Landlock as a second layer for the file rules
+- checking programs before they start, by checksum or by who owns them
+- a separate terminal. The command uses the terminal you started it in, so it can read what you type there and write to it.
+
+These are off as well, because common tools do not run with them. The list is `COMPAT` in `src/policy.rs`.
 
 | Option | Needed by | Cost |
 | --- | --- | --- |

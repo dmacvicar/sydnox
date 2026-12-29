@@ -54,6 +54,9 @@ socket.create_connection(server.getsockname(), 5)'; }
 	port=${HTTPS_PROXY##*:}
 	works "reach the proxy" connect tcp "${port%%/*}"
 
+	fails "use io_uring, which gets around the rules" python3 -c 'import ctypes
+libc = ctypes.CDLL(None)
+if libc.syscall(425, 1, ctypes.create_string_buffer(120)) < 0: raise SystemExit(1)'
 	fails "write in home" put "$HOME/file"
 	fails "read an ssh key" cat "$HOME/.ssh/id"
 	fails "read fnox.toml" cat fnox.toml
@@ -185,6 +188,36 @@ except OSError:
     print("ok    sandbox_allow_loopback opens only the command'"'"'s own ports")
 else:
     raise SystemExit("FAIL  sandbox_allow_loopback opens outside services")'
+
+# In a terminal, as a person would use it: programs can open it by name, and
+# get what is typed.
+python3 - "$sydnox" <<'P'
+import os, pty, select, sys, time
+read_line = """import os, sys
+with open(os.ttyname(0), "r+b", buffering=0) as terminal:
+    terminal.write(b"ready\\n")
+    print("got", terminal.readline().decode().strip(), flush=True)"""
+for name, prefix in ("without fnox", []), ("with fnox", ["fnox", "proxy", "run", "--"]):
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execv(sys.argv[1], [sys.argv[1], "run", "--", *prefix, "python3", "-c", read_line])
+    output, typed, end = b"", False, time.time() + 20
+    while b"got hello" not in output and time.time() < end:
+        if not select.select([terminal], [], [], 1)[0]:
+            continue
+        try:
+            output += os.read(terminal, 4096)
+        except OSError:
+            break
+        if b"ready" in output and not typed:
+            os.write(terminal, b"hello\n")
+            typed = True
+    if b"got hello" not in output:
+        sys.exit(f"FAIL  use the terminal, {name}: {output.decode(errors='replace')}")
+    print(f"ok    use the terminal, {name}", flush=True)
+    os.close(terminal)
+    os.waitpid(pid, 0)
+P
 
 # Without fnox.
 code=0

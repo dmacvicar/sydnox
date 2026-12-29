@@ -115,7 +115,6 @@ const OBJECTS: &[&str] = &[
     "!secretmem",
     "!memfd:**",
     "!memfd-hugetlb:**",
-    "!io_uring",
     "!notification_pipe",
 ];
 
@@ -163,7 +162,11 @@ pub struct Extras {
 
 pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
     let mut rules = Rules::default();
+    // Turns everything off, not only what is turned on again below.
     rules.0.push("include_profile off".into());
+    // With this, Syd refuses io_uring. Without it, programs could use io_uring
+    // to get around all rules for files and the network.
+    rules.0.push("sandbox/uring:on".into());
     let compat = COMPAT.iter().map(|compat| compat.rule.to_string());
     rules.0.extend(compat);
     // Check everything but exec, which fnox does not restrict either.

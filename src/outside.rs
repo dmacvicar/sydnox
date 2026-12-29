@@ -11,7 +11,6 @@
 use anyhow::{Context, Result};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{IsTerminal, stdin, stdout};
 use std::os::unix::fs::FileTypeExt;
 use std::path::PathBuf;
 
@@ -29,13 +28,9 @@ pub fn sockets_and_terminals() -> Result<Vec<PathBuf>> {
         }
     }
 
-    // Syd gives the command a new terminal only if both are terminals.
-    // Otherwise it goes on using ours.
-    let own = (!stdin().is_terminal() || !stdout().is_terminal())
-        .then(|| (0..3).filter_map(|fd| fs::read_link(format!("/proc/self/fd/{fd}")).ok()))
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+    // The command goes on using our terminal. Syd could give it a new one, but
+    // then Ctrl-Z would stop it for good.
+    let own = own_terminals();
     for entry in fs::read_dir("/dev/pts").into_iter().flatten().flatten() {
         let path = entry.path();
         if entry.file_name() != "ptmx" && !own.contains(&path) {
@@ -43,6 +38,14 @@ pub fn sockets_and_terminals() -> Result<Vec<PathBuf>> {
         }
     }
     Ok(found.into_iter().collect())
+}
+
+/// The terminals we were started in.
+fn own_terminals() -> Vec<PathBuf> {
+    (0..3)
+        .filter_map(|fd| fs::read_link(format!("/proc/self/fd/{fd}")).ok())
+        .filter(|path| path.starts_with("/dev/pts"))
+        .collect()
 }
 
 /// The sockets in temporary folders in `/proc/net/unix`. The path is the

@@ -238,6 +238,15 @@ fn only_the_compat_list_relaxes_syd() {
 }
 
 #[test]
+fn io_uring_is_refused() {
+    let rules = Fixture::plain().rules;
+    let position = |rule: &str| rules.iter().position(|other| other == rule);
+    assert!(position("include_profile off") < position("sandbox/uring:on"));
+    // Syd allows it as soon as there is a rule for it.
+    assert!(!rules.iter().any(|rule| rule.contains("allow/uring")));
+}
+
+#[test]
 fn the_compat_list_is_documented() {
     let docs = include_str!("../../docs/security.md");
     for compat in COMPAT {
