@@ -316,6 +316,21 @@ fn git_config_and_hooks_are_read_only_even_when_missing() {
 }
 
 #[test]
+fn git_is_protected_in_folders_that_a_file_opens() {
+    let mut fixture = Fixture::plain();
+    fixture.use_files(&[("project", &["allow/all-x+/***"])]);
+    let files = ["config", "hooks/pre-push", "modules/a/config"];
+    for file in files {
+        fixture.check(false, CHANGE, &[&format!("other/repo/.git/{file}")]);
+        // Programs can clone into temporary folders.
+        fixture.check(true, CHANGE, &[&format!("/tmp/clone/.git/{file}")]);
+    }
+    fixture.check(false, &["rename"], &["other/repo/.git"]);
+    fixture.check(true, &["rename", "rmdir"], &["/tmp/clone/.git"]);
+    fixture.check(true, CHANGE, &["other/repo/.git/refs/heads/topic"]);
+}
+
+#[test]
 fn mise_config_is_read_only() {
     let fixture = Fixture::plain();
     let paths = [

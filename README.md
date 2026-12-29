@@ -141,7 +141,7 @@ include_profile kvm
 - `${SYDNOX_DIR}` is the folder of the file itself. Other variables work too, such as `${HOME}`; one that is not set is an error.
 - `include_profile` works for Syd's built-in profiles. `include` and `lock` do not: sydnox finds the files and locks the sandbox itself.
 - A nearer file can open again what a file above it closes, also a single path in a closed folder. Syd checks every folder on the way, so sydnox adds `allow/walk` rules for those. That lets a program pass through them, and nothing else. `sydnox policy` shows the added rules.
-- Git hooks and config are protected in the current directory, its repository and `sandbox_allow_write`. If a `sydnox.syd-3` opens another folder that has repositories in it, theirs are not.
+- Git hooks and config stay protected in every folder you open, except in temporary ones such as `/tmp`.
 - A rule that Syd does not accept stops sydnox before the command starts.
 
 ## When something is denied

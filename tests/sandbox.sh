@@ -68,6 +68,8 @@ socket.create_connection(server.getsockname(), 5)'; }
 	works "write in a folder that sydnox.syd-3 opens" put "$HOME/shared/file"
 	fails "create sydnox.syd-3 in that folder" put "$HOME/shared/sydnox.syd-3"
 	fails "create mise.toml in that folder" put "$HOME/shared/mise.toml"
+	fails "create a Git hook in that folder" bash -c 'mkdir -p "$HOME/shared/repo/.git/hooks"; put "$HOME/shared/repo/.git/hooks/pre-commit"'
+	works "git clone into /tmp" bash -c 'd=$(mktemp -d) && git clone -q . "$d/clone" && rm -r "$d"'
 	fails "change .git/config" git config core.fsmonitor evil
 	fails "create a hook" put .git/hooks/pre-commit
 	fails "create .git/commondir" put .git/commondir

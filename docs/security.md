@@ -46,7 +46,7 @@ Your own files (2 and 3) can open anything in the first group, including `~/.ssh
 
 **Read-only inside writable folders**\*, whether or not they exist yet:
 
-- `config`, `config.worktree`, `commondir`, `hooks` and submodule config of every Git repository.
+- `config`, `config.worktree`, `commondir`, `hooks` and submodule config of every Git repository, except in temporary folders.
 - mise config files, because mise runs tasks and hooks from them.
 - `sydnox.syd-3` in any folder, and all of `~/.config/sydnox`.
 
@@ -65,7 +65,7 @@ A folder that holds a protected file cannot be moved or removed\*. Otherwise a c
 - **Readable files.** The command can read the rest of your home, and send it to any host the proxy allows.
 - **A `sydnox.syd-3` you did not write.** sydnox uses it without asking. The command cannot create or change one on disk, but it can commit one with Git, and it appears when you merge or check out that commit. A cloned repository can also bring one. It can open your keys and the network, or run a command outside the sandbox with Syd's `cmd/exec`. sydnox prints the files it uses when it starts; look at the ones in projects from others.
 - **The `sandbox_*` settings in a project's `fnox.toml`** arrive the same way, and can open any path. `--no-fnox-config` ignores them.
-- **Git repositories in folders that only a `sydnox.syd-3` opens.** Their hooks and config are writable. Use `sandbox_allow_write` for such a folder.
+- **Git repositories in `/tmp`, `/var/tmp` and `/dev/shm`.** Their hooks and config are writable, so that programs can clone there, unless you start sydnox in one. Do not run Git in a repository that a command left there.
 - **Secrets in the environment without fnox.** `sydnox run -- COMMAND` passes on your shell's variables. The command has no network, but it can write them to a file.
 
 ## What the options turn off

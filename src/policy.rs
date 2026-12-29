@@ -351,15 +351,16 @@ pub fn read_only_file(path: &Path) -> Result<[String; 2]> {
 }
 
 fn git_rules(rules: &mut Rules, policy: &SandboxPolicy, git: Option<&GitDirs>) -> Result<()> {
-    // Every repository in a writable folder, including ones made later.
-    for path in policy.writable.iter().filter(|path| path.is_dir()) {
-        let nested = format!("{}/**/.git", text(path)?);
-        for file in GIT_FILES {
-            rules.deny(WRITE, &format!("{nested}/{file}"));
-        }
-        for dir in ["", "/modules", "/worktrees"] {
-            rules.deny(MOVE, &format!("{nested}{dir}"));
-        }
+    // Every repository anywhere, including ones made later.
+    git_files(rules, Rules::deny, "/**/.git");
+    // Except temporary ones, so that programs can clone there.
+    for dir in TEMP {
+        git_files(rules, Rules::allow, &format!("{dir}/**/.git"));
+    }
+    // Unless that is where the work is.
+    let folders = policy.writable.iter().filter(|path| path.is_dir());
+    for path in folders.filter(|path| is_temporary(path)) {
+        git_files(rules, Rules::deny, &format!("{}/**/.git", text(path)?));
     }
     let Some(git) = git else { return Ok(()) };
     let mut dirs = vec![git.common.clone(), git.dir.clone()];
@@ -367,13 +368,7 @@ fn git_rules(rules: &mut Rules, policy: &SandboxPolicy, git: Option<&GitDirs>) -
     dirs.sort();
     dirs.dedup();
     for dir in &dirs {
-        let name = text(dir)?;
-        for file in GIT_FILES {
-            rules.deny(WRITE, &format!("{name}/{file}"));
-        }
-        for dir in ["", "/modules", "/worktrees"] {
-            rules.deny(MOVE, &format!("{name}{dir}"));
-        }
+        git_files(rules, Rules::deny, text(dir)?);
         // A submodule named `a/b` is moved along with `a`.
         for parent in dir.ancestors().skip(1) {
             if parent.starts_with(&git.common) {
@@ -389,6 +384,17 @@ fn git_rules(rules: &mut Rules, policy: &SandboxPolicy, git: Option<&GitDirs>) -
         rules.deny(WRITE, text(&git.dot_git)?);
     }
     Ok(())
+}
+
+/// Rules for the files in the Git folder `name` that make Git run programs,
+/// and for moving them away with their folder.
+fn git_files(rules: &mut Rules, rule: fn(&mut Rules, &str, &str), name: &str) {
+    for file in GIT_FILES {
+        rule(rules, WRITE, &format!("{name}/{file}"));
+    }
+    for dir in ["", "/modules", "/worktrees"] {
+        rule(rules, MOVE, &format!("{name}{dir}"));
+    }
 }
 
 /// Nothing but the proxy, whose port is added once fnox has chosen it.
