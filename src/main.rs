@@ -52,7 +52,7 @@ fn start(args: Vec<OsString>) -> Result<()> {
     let output = match cli::parse(&args)? {
         Action::Run { globals, command } => match run::run(&globals, &command)? {},
         Action::Fnox(args) => match run::fnox(&args)? {},
-        Action::Policy { globals } => run::rules(&globals)?.join("\n") + "\n",
+        Action::Policy { globals } => policy::describe(&run::rules(&globals)?),
         Action::Help => cli::HELP.to_string(),
         Action::Version => format!("sydnox {}\n", env!("CARGO_PKG_VERSION")),
     };

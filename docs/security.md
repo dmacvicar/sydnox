@@ -48,14 +48,15 @@ A folder that holds a protected file cannot be moved or removed. Otherwise a com
 
 ## Syd protections that are off
 
-Syd's defaults are stricter. These are relaxed because common tools do not run with them:
+Syd's defaults are stricter. These are off because common tools do not run with them. The list is `COMPAT` in `src/policy.rs`, and nothing else relaxes Syd.
 
-| Option                       | Why                                                                                           |
-| ---------------------------- | --------------------------------------------------------------------------------------------- |
-| `allow_unsafe_filename`      | Claude Code uses folder names that start with `-`                                             |
-| `allow_unsafe_exec_libc`     | `rustc` and other relocatable programs find their libraries with `$ORIGIN`                     |
-| `allow_unsafe_exec_nopie`    | Claude Code is not a position-independent executable                                          |
-| `allow_unsafe_env`           | Syd would remove the proxy, CA and placeholder variables                                      |
+| Option | Needed by | Cost |
+| --- | --- | --- |
+| `allow_unsafe_filename` | Claude Code: it uses folder names that start with `-` | file names can hold characters that confuse scripts and terminals |
+| `allow_unsafe_exec_memory` | Node, Java, Python's ctypes: they generate code in memory | a bug in a program the command runs is easier to exploit |
+| `allow_unsafe_exec_nopie` | Claude Code: it is not a position-independent executable | a bug in a program the command runs is easier to exploit |
+| `allow_unsafe_exec_libc` | rustc and other relocatable programs: glibc's secure mode ignores $ORIGIN | LD_PRELOAD and LD_LIBRARY_PATH work inside the sandbox |
+| `allow_unsafe_env` | the fnox proxy: Syd would remove its address, CA and placeholder variables | none for secrets: fnox has already removed the real ones |
 
 ## Reporting a problem
 

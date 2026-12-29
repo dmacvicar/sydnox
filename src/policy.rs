@@ -43,21 +43,45 @@ const FOREIGN: &[&str] = &[
     "/tmp/ssh-*/***",
 ];
 
-/// Switches that Syd needs for ordinary development tools.
-const OPTIONS: &[&str] = &[
-    "include_profile off",
-    // Claude Code (a Bun executable) is not position-independent.
-    "trace/allow_unsafe_exec_nopie:1",
-    // Claude Code keeps files in folders whose names start with "-".
-    "trace/allow_unsafe_filename:1",
-    // Syd starts programs in glibc's "secure" mode, which ignores $ORIGIN and
-    // LD_LIBRARY_PATH. rustc and other relocatable tools do not start then.
-    "trace/allow_unsafe_exec_libc:1",
-    // fnox has already removed the real secrets. Syd's own filter would also
-    // drop the placeholders and the proxy and CA variables.
-    "trace/allow_unsafe_env:1",
-    // Check everything but exec, which fnox does not restrict either.
-    "sandbox/all-x:on",
+/// A Syd protection that sydnox turns off.
+pub struct Compat {
+    pub rule: &'static str,
+    /// What does not run with the protection on.
+    pub needed_by: &'static str,
+    /// What is lost without it.
+    pub cost: &'static str,
+}
+
+/// Every Syd protection that is off so that common tools run.
+///
+/// This is the only place to relax one. Try removing entries when Syd or the
+/// tools change, and keep the table in docs/security.md the same.
+pub const COMPAT: &[Compat] = &[
+    Compat {
+        rule: "trace/allow_unsafe_filename:1",
+        needed_by: "Claude Code: it uses folder names that start with `-`",
+        cost: "file names can hold characters that confuse scripts and terminals",
+    },
+    Compat {
+        rule: "trace/allow_unsafe_exec_memory:1",
+        needed_by: "Node, Java, Python's ctypes: they generate code in memory",
+        cost: "a bug in a program the command runs is easier to exploit",
+    },
+    Compat {
+        rule: "trace/allow_unsafe_exec_nopie:1",
+        needed_by: "Claude Code: it is not a position-independent executable",
+        cost: "a bug in a program the command runs is easier to exploit",
+    },
+    Compat {
+        rule: "trace/allow_unsafe_exec_libc:1",
+        needed_by: "rustc and other relocatable programs: glibc's secure mode ignores $ORIGIN",
+        cost: "LD_PRELOAD and LD_LIBRARY_PATH work inside the sandbox",
+    },
+    Compat {
+        rule: "trace/allow_unsafe_env:1",
+        needed_by: "the fnox proxy: Syd would remove its address, CA and placeholder variables",
+        cost: "none for secrets: fnox has already removed the real ones",
+    },
 ];
 
 /// Devices every program may use, as in fnox's bwrap sandbox.
@@ -142,7 +166,11 @@ pub struct Extras {
 
 pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
     let mut rules = Rules::default();
-    rules.0.extend(OPTIONS.iter().map(|rule| rule.to_string()));
+    rules.0.push("include_profile off".into());
+    let compat = COMPAT.iter().map(|compat| compat.rule.to_string());
+    rules.0.extend(compat);
+    // Check everything but exec, which fnox does not restrict either.
+    rules.0.push("sandbox/all-x:on".into());
 
     // Read everything, write nothing.
     rules.allow("all-x", "/***");
@@ -251,6 +279,20 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
     network(&mut rules, policy);
     rules.0.extend(extras.rules.iter().cloned());
     Ok(rules.0)
+}
+
+/// The rules as text, with the reason above each relaxed protection.
+pub fn describe(rules: &[String]) -> String {
+    let mut text = String::new();
+    for rule in rules {
+        if let Some(compat) = COMPAT.iter().find(|compat| compat.rule == rule) {
+            text += &format!("# Needed by {}.\n", compat.needed_by);
+            text += &format!("# Cost: {}.\n", compat.cost);
+        }
+        text += rule;
+        text.push('\n');
+    }
+    text
 }
 
 /// The rules that make one file read-only.

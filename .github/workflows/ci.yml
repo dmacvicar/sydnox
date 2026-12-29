@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libseccomp-dev shellcheck
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
+      # After rustup, so the cache key sees the rustc the build uses.
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
+      - run: cargo fmt --check
+      - run: shellcheck tests/sandbox.sh
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          mise_toml: |
+            [tools]
+            fnox = "latest"
+      - run: tests/sandbox.sh target/debug/sydnox

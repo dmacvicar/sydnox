@@ -1,0 +1,44 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      NAME: sydnox-x86_64-unknown-linux-gnu
+      # So that the binary does not need libseccomp installed.
+      LIBSECCOMP_LINK_TYPE: static
+      LIBSECCOMP_LIB_PATH: /usr/lib/x86_64-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libseccomp-dev
+      - run: rustup update stable --no-self-update && rustup default stable
+      - name: Check that the tag is the version in Cargo.toml
+        run: test "v$(cargo pkgid | sed 's/.*[#@]//')" = "$GITHUB_REF_NAME"
+      - run: cargo build --locked --release
+      - name: Check that libseccomp is built in
+        run: "! ldd target/release/sydnox | grep libseccomp"
+      - name: Package
+        run: |
+          mkdir -p "dist/$NAME"
+          cp target/release/sydnox README.md LICENSE NOTICE CHANGELOG.md "dist/$NAME/"
+          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+          cd dist && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*.tar.gz dist/*.sha256

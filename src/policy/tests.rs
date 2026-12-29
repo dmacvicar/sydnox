@@ -83,6 +83,10 @@ impl Fixture {
         // Not in /tmp, which is writable anyway.
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
         let base = fs::canonicalize(base).unwrap();
+        assert!(
+            !is_temporary(&base),
+            "run the tests from a folder outside /tmp"
+        );
         let guard = tempfile::tempdir_in(base).unwrap();
         let root = guard.path().to_path_buf();
         for dir in ["project/.git/hooks", "project/src", ".ssh", ".config/fnox"] {
@@ -173,15 +177,32 @@ fn a_bad_rule_is_an_error() {
 }
 
 #[test]
-fn keeps_the_switches_that_tools_need() {
+fn only_the_compat_list_relaxes_syd() {
     let rules = Fixture::plain().rules;
-    for option in [
-        "trace/allow_unsafe_filename:1",
-        "trace/allow_unsafe_exec_libc:1",
-        "trace/allow_unsafe_exec_nopie:1",
-        "trace/allow_unsafe_env:1",
-    ] {
-        assert!(rules.iter().any(|rule| rule == option), "{option}");
+    let relaxed: Vec<&str> = rules
+        .iter()
+        .map(String::as_str)
+        .filter(|rule| rule.contains("allow_unsafe") || rule.ends_with(":off"))
+        .collect();
+    let listed: Vec<&str> = COMPAT.iter().map(|compat| compat.rule).collect();
+    assert_eq!(relaxed, listed);
+    // Claude Code does not start without this one.
+    assert!(listed.contains(&"trace/allow_unsafe_filename:1"));
+}
+
+#[test]
+fn the_compat_list_is_documented() {
+    let docs = include_str!("../../docs/security.md");
+    for compat in COMPAT {
+        let name = compat
+            .rule
+            .trim_start_matches("trace/")
+            .trim_end_matches(":1");
+        let row = format!("| `{name}` | {} | {} |", compat.needed_by, compat.cost);
+        assert!(
+            docs.contains(&row),
+            "docs/security.md lacks this row:\n{row}"
+        );
     }
 }
 

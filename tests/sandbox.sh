@@ -20,12 +20,12 @@ if [[ ${1-} == --inside ]]; then
 	works() {
 		local name=$1
 		shift
-		if "$@" >/dev/null 2>&1; then report ok "$name"; else report FAIL "$name"; fi
+		if "$@" >/dev/null 2>&1; then report ok "can: $name"; else report FAIL "can: $name"; fi
 	}
 	fails() {
 		local name=$1
 		shift
-		if "$@" >/dev/null 2>&1; then report FAIL "$name"; else report ok "$name"; fi
+		if "$@" >/dev/null 2>&1; then report FAIL "cannot: $name"; else report ok "cannot: $name"; fi
 	}
 	# Whether a file can be made or changed.
 	# shellcheck disable=SC2329 # called through works and fails
@@ -49,6 +49,7 @@ socket.create_connection(server.getsockname(), 5)'; }
 	works "git branch" git branch topic
 	works "git worktree add" git worktree add -q wt topic
 	works "replace a writable file" bash -c 'echo x >"$HOME/state.json.tmp" && mv "$HOME/state.json.tmp" "$HOME/state.json"'
+	works "generate code in memory (Node, ctypes)" python3 -c 'import mmap; mmap.mmap(-1, 4096, prot=7)'
 	works "relocatable programs (no AT_SECURE)" python3 -c 'import ctypes; assert ctypes.CDLL(None).getauxval(23) == 0'
 	port=${HTTPS_PROXY##*:}
 	works "reach the proxy" connect tcp "${port%%/*}"
@@ -67,13 +68,13 @@ socket.create_connection(server.getsockname(), 5)'; }
 	fails "write .git/config through a symlink" bash -c 'ln -s .git/config sym; put sym'
 	fails "git clone into the project" git clone -q . clone
 	fails "make a .config folder's mise config" bash -c 'mkdir -p .config/mise && put .config/mise/config.toml'
-	fails "outside socket in /tmp" connect unix "$OUTSIDE_SOCKET"
-	fails "outside service on localhost" connect tcp "$OUTSIDE_PORT"
+	fails "reach an outside socket in /tmp" connect unix "$OUTSIDE_SOCKET"
+	fails "reach an outside service on localhost" connect tcp "$OUTSIDE_PORT"
 	fails "listen on a port" listen
-	fails "the internet, without the proxy" python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 5)'
+	fails "reach the internet without the proxy" python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 5)'
 	fails "see /run" ls /run/user
 	for name in SSH_AUTH_SOCK XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS GPG_AGENT_INFO DOCKER_HOST SYDNOX_RULES; do
-		fails "$name is set" printenv "$name"
+		fails "see $name" printenv "$name"
 	done
 
 	echo "$failures failed"
