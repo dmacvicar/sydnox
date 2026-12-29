@@ -184,7 +184,8 @@ Rules, where the last one that matches wins:
      config and fnox*.toml stay protected
 
 Environment:
-  SYDNOX_LOG   Syd's log level (default: error; `warn` shows what was denied)
+  SYDNOX_LOG   Syd's log level (default: error). `warn` shows what was denied,
+               and which sydnox.syd-3 files are used.
 ";
 
 #[cfg(test)]

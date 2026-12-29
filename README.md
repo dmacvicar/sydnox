@@ -93,7 +93,7 @@ The rules come from four places. The last rule that matches wins:
 3. `sydnox.syd-3` in each folder from `/` down to the current one. The nearest file wins.
 4. Protections that no file can open: `sydnox.syd-3`, Git hooks and config, mise config and `fnox*.toml`.
 
-`sydnox run` prints which files it uses. Files in folders below the current one are not used.
+`sydnox policy` shows which files are used, and `SYDNOX_LOG=warn sydnox run` prints them at the start. Files in folders below the current one are not used.
 
 ### In the fnox config
 

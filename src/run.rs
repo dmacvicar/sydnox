@@ -28,8 +28,11 @@ pub fn run(options: &Options, command: &[String]) -> Result<Infallible> {
         layers: layers(options, fnox.as_ref())?,
         proxy: fnox.is_some(),
     };
-    for file in plan.layers.iter().filter_map(|layer| layer.file.as_ref()) {
-        eprintln!("sydnox: using {}", file.display());
+    // Quiet otherwise: the command may draw on the whole terminal.
+    if env::var("SYDNOX_LOG").is_ok_and(|level| level != "error") {
+        for file in plan.layers.iter().filter_map(|layer| layer.file.as_ref()) {
+            eprintln!("sydnox: using {}", file.display());
+        }
     }
 
     let sydnox = env::current_exe().context("cannot find sydnox's own path")?;
