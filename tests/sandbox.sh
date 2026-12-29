@@ -172,10 +172,12 @@ export SSH_AUTH_SOCK=/nonexistent GPG_AGENT_INFO=x DOCKER_HOST=x
 cp "$self" "$root/inside.sh"
 code=0
 "$sydnox" run -- fnox proxy run -- bash "$root/inside.sh" --inside || code=$?
-if [[ $code != 42 ]]; then
-	echo "FAILED (exit code $code)" >&2
-	exit 1
-fi
+failed=
+fail() {
+	echo "FAIL  $1" >&2
+	failed=1
+}
+if [[ $code != 42 ]]; then fail "work and attacks behind fnox (exit code $code)"; fi
 
 # A dev server, when the setting allows it, still cannot reach other services.
 sed -i 's/^\[proxy\]$/&\nsandbox_allow_loopback = true/' fnox.toml
@@ -187,11 +189,11 @@ try:
 except OSError:
     print("ok    sandbox_allow_loopback opens only the command'"'"'s own ports")
 else:
-    raise SystemExit("FAIL  sandbox_allow_loopback opens outside services")'
+    raise SystemExit("sandbox_allow_loopback opens outside services")' || fail "sandbox_allow_loopback"
 
 # In a terminal, as a person would use it: programs can open it by name, and
 # get what is typed.
-python3 - "$sydnox" <<'P'
+python3 - "$sydnox" <<'P' || fail "use the terminal"
 import os, pty, select, sys, time
 read_line = """import os, sys
 with open(os.ttyname(0), "r+b", buffering=0) as terminal:
@@ -213,7 +215,7 @@ for name, prefix in ("without fnox", []), ("with fnox", ["fnox", "proxy", "run",
             os.write(terminal, b"hello\n")
             typed = True
     if b"got hello" not in output:
-        sys.exit(f"FAIL  use the terminal, {name}: {output.decode(errors='replace')}")
+        sys.exit(f"terminal, {name}: {output.decode(errors='replace')}")
     print(f"ok    use the terminal, {name}", flush=True)
     os.close(terminal)
     os.waitpid(pid, 0)
@@ -228,10 +230,10 @@ code=0
 	if (: <"/dev/tcp/127.0.0.1/$OUTSIDE_PORT") 2>/dev/null; then exit 3; fi
 	exit 42' || code=$?
 if [[ $code != 42 ]]; then
-	echo "FAIL  without fnox (exit code $code)" >&2
-	exit 1
+	fail "without fnox (exit code $code)"
+else
+	echo "ok    without fnox: can write in the project, no keys and no network"
 fi
-echo "ok    without fnox: can write in the project, no keys and no network"
 
 for option in --no-builtin-profiles --no-fnox-config; do
 	code=0
@@ -243,10 +245,14 @@ for option in --no-builtin-profiles --no-fnox-config; do
 	expected=43
 	if [[ $option == --no-builtin-profiles ]]; then expected=42; fi
 	if [[ $code != "$expected" ]]; then
-		echo "FAIL  $option (exit code $code)" >&2
-		exit 1
+		fail "$option (exit code $code)"
+	else
+		echo "ok    $option"
 	fi
-	echo "ok    $option"
 done
 
+if [[ -n $failed ]]; then
+	echo "FAILED" >&2
+	exit 1
+fi
 echo "All passed"

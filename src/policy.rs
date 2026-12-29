@@ -164,9 +164,11 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
     let mut rules = Rules::default();
     // Turns everything off, not only what is turned on again below.
     rules.0.push("include_profile off".into());
-    // With this, Syd refuses io_uring. Without it, programs could use io_uring
-    // to get around all rules for files and the network.
+    // Without this, programs could use io_uring to get around all rules for
+    // files and the network. Linux 7.0 can limit it to files that are already
+    // open, but an empty list refuses it on every kernel.
     rules.0.push("sandbox/uring:on".into());
+    rules.0.push("allow/uring/op^".into());
     let compat = COMPAT.iter().map(|compat| compat.rule.to_string());
     rules.0.extend(compat);
     // Check everything but exec, which fnox does not restrict either.

@@ -242,8 +242,12 @@ fn io_uring_is_refused() {
     let rules = Fixture::plain().rules;
     let position = |rule: &str| rules.iter().position(|other| other == rule);
     assert!(position("include_profile off") < position("sandbox/uring:on"));
-    // Syd allows it as soon as there is a rule for it.
-    assert!(!rules.iter().any(|rule| rule.contains("allow/uring")));
+    // Syd allows some operations unless the list is emptied.
+    let uring: Vec<_> = rules
+        .iter()
+        .filter(|rule| rule.contains("allow/uring"))
+        .collect();
+    assert_eq!(uring, ["allow/uring/op^"]);
 }
 
 #[test]
