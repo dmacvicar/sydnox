@@ -172,8 +172,8 @@ Usage:
 Options:
   --no-fnox-config        Ignore the sandbox_* settings in the fnox config, and do
                           not hide the key files it names. fnox still reads it.
-  --no-builtin-profiles   Do not hide the usual places for credentials, such as
-                          ~/.ssh and ~/.aws. Still protected: fnox's own files,
+  --no-builtin-profiles   Do not hide the usual places for credentials and history,
+                          such as ~/.ssh and ~/.bash_history. Still protected: fnox's own files,
                           /run, Git hooks and config, and mise config.
 
 Rules, where the last one that matches wins:

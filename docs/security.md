@@ -42,7 +42,7 @@ Your own files (2 and 3) can open anything in the first group, including `~/.ssh
 
 ## What is protected
 
-**Hidden.** The credential paths that fnox's own sandbox hides (they come from the fnox library), fnox's directories and key files, any `fnox*.toml` or `.fnox*.toml`\*, `/run`, and devices other than the basic ones.
+**Hidden.** The credential paths that fnox's own sandbox hides (they come from the fnox library), more that sydnox adds (see below), fnox's directories and key files, any `fnox*.toml` or `.fnox*.toml`\*, `/run`, and devices other than the basic ones.
 
 **Read-only inside writable folders**\*, whether or not they exist yet:
 
@@ -53,6 +53,37 @@ Your own files (2 and 3) can open anything in the first group, including `~/.ssh
 A folder that holds a protected file cannot be moved or removed\*. Otherwise a command could move `.git` away, edit `config` there, and move it back.
 
 **Closed.** Sockets in the temporary folders and other terminals that existed when the command started, and the usual places for X11, tmux and ssh-agent. Through those a command could act outside the sandbox.
+
+## What differs from fnox's own sandbox
+
+sydnox takes the hidden paths and the `sandbox_*` settings from fnox. These rules are its own. `sydnox policy` marks them with `# Not in fnox`.
+
+**Stricter:**
+
+- More paths are hidden:
+
+| What they hold | Paths |
+| --- | --- |
+| history, which can hold passwords and tokens | `~/.bash_history`, `~/.zsh_history`, `~/.local/share/fish/fish_history`, `~/.local/share/atuin`, `~/.python_history`, `~/.node_repl_history`, `~/.psql_history`, `~/.mysql_history`, `~/.sqlite_history`, `~/.viminfo`, `~/.local/state/nvim/shada` |
+| logins for containers and virtual machines | `~/.docker`, `~/.config/containers/auth.json`, `~/.config/incus` |
+| browser cookies and passwords | `~/.mozilla`, `~/.config/chromium`, `~/.config/google-chrome`, `~/.config/BraveSoftware` |
+| other logins | `~/.config/.wrangler`, `~/.config/github-copilot`, `~/.config/keepassxc`, `~/.cargo/credentials`, `~/.cargo/credentials.toml` |
+
+- `fnox*.toml` is hidden in every folder. fnox hides the ones in use.
+- Git hooks and config are read-only in every repository. fnox protects the ones of the current folder.
+- mise config and `sydnox.syd-3` are read-only.
+- Folders with something protected in them cannot be moved.
+- `io_uring` is refused.
+- A command can only connect to ports on `127.0.0.1` that it listens on itself, and only with `sandbox_allow_loopback`.
+
+**Looser:**
+
+- `/tmp` is the machine's own. fnox's bwrap sandbox gives the command an empty one. sydnox closes the sockets that others have there instead.
+- The Git folder of a linked worktree is writable, so that commits work.
+- For a file in `sandbox_allow_write`, names that add a suffix are writable too.
+- `~/.claude`, `~/.codex` and `~/.pi` are readable, as in fnox, because those agents need their login. Any command in the sandbox can read it.
+
+To open one of the paths in the table, use `sandbox_allow_read` or a `sydnox.syd-3`. `--no-builtin-profiles` opens all of them, and fnox's list.
 
 ## Known gaps
 
@@ -72,7 +103,7 @@ A folder that holds a protected file cannot be moved or removed\*. Otherwise a c
 
 | Option | What the command can read then |
 | --- | --- |
-| `--no-builtin-profiles` | The credential paths from the fnox library, such as `~/.ssh`. Not fnox's own files, key files that the fnox config names, or paths in `sandbox_deny_read`, even inside those folders. |
+| `--no-builtin-profiles` | The credential paths from the fnox library, such as `~/.ssh`, and those that sydnox adds, such as `~/.bash_history`. Not fnox's own files, key files that the fnox config names, or paths in `sandbox_deny_read`, even inside those folders. |
 | `--no-fnox-config` | Key files that only the fnox config names, if they are not in a hidden folder. Paths in `sandbox_deny_read`. |
 
 sydnox only knows the key files that the fnox config names for the profile in use, or that `FNOX_AGE_KEY_FILE` or `--age-key-file` names. fnox also uses some places without naming them, such as `~/.password-store`, `~/.aws` and `~/.kube`. `--no-builtin-profiles` opens those. If your fnox secrets depend on one, add it to `sandbox_deny_read`.

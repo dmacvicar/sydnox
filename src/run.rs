@@ -103,6 +103,7 @@ pub fn layers(options: &Options, fnox: Option<&FnoxRun>) -> Result<Vec<Layer>> {
             .map(|entry| resolve(entry, &home, &policy.cwd))
             .collect(),
         git: git::discover(&policy.cwd),
+        home: (!options.no_builtin_profiles).then(|| home.clone()),
         foreign: outside::sockets_and_terminals()?,
     };
 

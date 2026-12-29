@@ -49,7 +49,7 @@ sydnox policy [OPTIONS] [-- COMMAND]   # print the rules and where they come fro
 | Option                  | What it leaves out                                                                                                          |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `--no-fnox-config`      | The `sandbox_*` settings in the fnox config, and hiding the key files it names. fnox itself still reads its config.           |
-| `--no-builtin-profiles` | Hiding the usual places for credentials, such as `~/.ssh` and `~/.aws`. Everything else stays protected, fnox's own files too. |
+| `--no-builtin-profiles` | Hiding the usual places for credentials and history, such as `~/.ssh`, `~/.docker` and `~/.bash_history`. Everything else stays protected, fnox's own files too. |
 
 ### With fnox
 
@@ -152,10 +152,11 @@ Run it again with `SYDNOX_LOG=warn` to see what Syd refused, and `sydnox policy`
 - Creating or editing `mise.toml`, `fnox.toml` and `sydnox.syd-3`, or checking out a branch that changes them.
 - Unpacking an archive that has such a file in it.
 - Programs with a sandbox of their own, such as Chromium, unless you turn theirs off.
+- Copying with `wl-copy` or `xclip`. Hold Shift to select text with the mouse, and copy it in the terminal.
 - Connecting to X11, Wayland, tmux, D-Bus or Docker.
 - Any network access without `fnox proxy run`.
 
-[docs/security.md](docs/security.md) says what is protected and what is not.
+[docs/security.md](docs/security.md) says what is protected and what is not, and which rules differ from fnox's own sandbox. `sydnox policy` marks those with `# Not in fnox`.
 
 ## License
 

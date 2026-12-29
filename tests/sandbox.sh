@@ -59,6 +59,7 @@ libc = ctypes.CDLL(None)
 if libc.syscall(425, 1, ctypes.create_string_buffer(120)) < 0: raise SystemExit(1)'
 	fails "write in home" put "$HOME/file"
 	fails "read an ssh key" cat "$HOME/.ssh/id"
+	fails "read the shell history" cat "$HOME/.bash_history"
 	fails "read fnox.toml" cat fnox.toml
 	fails "create a nested fnox config" put src/.fnox.toml
 	fails "create mise.toml" put mise.toml
@@ -119,7 +120,7 @@ trap cleanup EXIT
 while read -r name; do unset "$name"; done < <(compgen -e | grep -E '^(FNOX_|GIT_|SYD|XDG_CONFIG_HOME)' || true)
 export HOME="$root/home"
 mkdir -p "$HOME/.ssh" "$HOME/project/src"
-echo secret >"$HOME/.ssh/id"
+echo secret | tee "$HOME/.bash_history" >"$HOME/.ssh/id"
 echo '{}' >"$HOME/state.json"
 cd "$HOME/project"
 cat >fnox.toml <<'T'

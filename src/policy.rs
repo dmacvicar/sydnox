@@ -85,6 +85,61 @@ pub const COMPAT: &[Compat] = &[
     },
 ];
 
+/// Something under the home folder that sydnox hides and fnox does not.
+pub struct Hidden {
+    pub holds: &'static str,
+    pub paths: &'static [&'static str],
+}
+
+/// What sydnox hides on top of fnox's list.
+///
+/// Propose additions to fnox too. A test fails when fnox hides one of these
+/// itself: remove it here then. Keep the table in docs/security.md the same.
+pub const HIDDEN: &[Hidden] = &[
+    Hidden {
+        holds: "history, which can hold passwords and tokens",
+        paths: &[
+            ".bash_history",
+            ".zsh_history",
+            ".local/share/fish/fish_history",
+            ".local/share/atuin",
+            ".python_history",
+            ".node_repl_history",
+            ".psql_history",
+            ".mysql_history",
+            ".sqlite_history",
+            ".viminfo",
+            ".local/state/nvim/shada",
+        ],
+    },
+    Hidden {
+        holds: "logins for containers and virtual machines",
+        paths: &[".docker", ".config/containers/auth.json", ".config/incus"],
+    },
+    Hidden {
+        holds: "browser cookies and passwords",
+        paths: &[
+            ".mozilla",
+            ".config/chromium",
+            ".config/google-chrome",
+            ".config/BraveSoftware",
+        ],
+    },
+    Hidden {
+        holds: "other logins",
+        paths: &[
+            ".config/.wrangler",
+            ".config/github-copilot",
+            ".config/keepassxc",
+            ".cargo/credentials",
+            ".cargo/credentials.toml",
+        ],
+    },
+];
+
+/// Marks rules in `sydnox policy` that fnox's own sandbox does not have.
+const NOT_IN_FNOX: &str = "# Not in fnox: ";
+
 /// Devices every program may use, as in fnox's bwrap sandbox.
 const DEVICES: &[&str] = &[
     "/dev/null",
@@ -156,6 +211,8 @@ pub struct Extras {
     /// `sandbox_allow_read`, resolved.
     pub allow_read: Vec<PathBuf>,
     pub git: Option<GitDirs>,
+    /// The home folder, to hide [`HIDDEN`] in it. None to leave it out.
+    pub home: Option<PathBuf>,
     /// Sockets and terminals that belong to programs outside the sandbox.
     pub foreign: Vec<PathBuf>,
 }
@@ -164,13 +221,18 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
     let mut rules = Rules::default();
     // Turns everything off, not only what is turned on again below.
     rules.0.push("include_profile off".into());
+    rules.not_in_fnox("no io_uring, which gets around the rules for files and the network");
     // Without this, programs could use io_uring to get around all rules for
     // files and the network. Linux 7.0 can limit it to files that are already
     // open, but an empty list refuses it on every kernel.
     rules.0.push("sandbox/uring:on".into());
     rules.0.push("allow/uring/op^".into());
-    let compat = COMPAT.iter().map(|compat| compat.rule.to_string());
-    rules.0.extend(compat);
+    for compat in COMPAT {
+        rules.0.push(format!("# Needed by {}.", compat.needed_by));
+        rules.0.push(format!("# Cost: {}.", compat.cost));
+        rules.0.push(compat.rule.into());
+    }
+    rules.0.push("#".into());
     // Check everything but exec, which fnox does not restrict either.
     rules.0.push("sandbox/all-x:on".into());
 
@@ -226,15 +288,21 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
         parents(&mut rules, path)?;
     }
 
-    for pattern in FNOX_FILES {
-        rules.deny("all-x", pattern);
+    for hidden in HIDDEN {
+        let Some(home) = &extras.home else { break };
+        rules.not_in_fnox(hidden.holds);
+        for path in resolved(home, hidden.paths) {
+            rules.deny("all-x", &tree(&path)?);
+        }
     }
+    rules.0.push("#".into());
     for path in &extras.allow_read {
         rules.allow(READ, &tree(path)?);
     }
     for hidden in &policy.hide {
         rules.deny("all-x", &tree(&hidden.path)?);
     }
+    rules.not_in_fnox("programs outside: X11, tmux, their sockets in /tmp, other terminals");
     for pattern in FOREIGN {
         rules.deny("all-x", pattern);
     }
@@ -262,6 +330,7 @@ pub fn protect(
     files: &[PathBuf],
 ) -> Result<Vec<String>> {
     let mut rules = Rules::default();
+    rules.not_in_fnox("fnox config files in any folder, not only the ones in use");
     for pattern in FNOX_FILES {
         rules.deny("all-x", pattern);
     }
@@ -275,11 +344,14 @@ pub fn protect(
             rules.allow(READ, &format!("{folder}{pattern}"));
         }
     }
+    rules.not_in_fnox("the files with your own rules cannot be changed");
     rules.deny(WRITE, &format!("/**/{}", profiles::FILE));
     for path in store {
         rules.deny(WRITE, &tree(path)?);
     }
+    rules.not_in_fnox("Git hooks and config of every repository, not only the current one");
     git_rules(&mut rules, policy, extras.git.as_ref())?;
+    rules.not_in_fnox("mise config cannot be changed: it runs commands");
     for pattern in MISE_FILES {
         rules.deny(WRITE, pattern);
     }
@@ -291,13 +363,23 @@ pub fn protect(
     }
 
     // The folders that lead to a protected path must stay where they are.
+    rules.not_in_fnox("folders with something protected in them cannot be moved");
     let git = extras.git.iter();
+    let home = extras.home.iter();
+    let hidden: Vec<PathBuf> = home
+        .flat_map(|home| {
+            HIDDEN
+                .iter()
+                .flat_map(|hidden| resolved(home, hidden.paths))
+        })
+        .collect();
     let protected = policy
         .hide
         .iter()
         .map(|hidden| &hidden.path)
         .chain(&policy.read_only)
         .chain(git.flat_map(|git| [&git.common, &git.dir]))
+        .chain(&hidden)
         .chain(store)
         .chain(files)
         .chain(&policy.writable);
@@ -318,8 +400,7 @@ pub fn protect(
     Ok(rules.0)
 }
 
-/// The rules as text, with where they come from and the reason above each
-/// relaxed protection.
+/// The rules as text, with where they come from.
 pub fn describe(layers: &[Layer]) -> String {
     let mut text = String::new();
     for layer in layers {
@@ -328,11 +409,6 @@ pub fn describe(layers: &[Layer]) -> String {
             None => text += "\n# From sydnox:\n",
         }
         for rule in &layer.rules {
-            let compat = COMPAT.iter().find(|compat| compat.rule == rule);
-            if let (None, Some(compat)) = (&layer.file, compat) {
-                text += &format!("# Needed by {}.\n", compat.needed_by);
-                text += &format!("# Cost: {}.\n", compat.cost);
-            }
             text += &profiles::visible(rule);
             text.push('\n');
         }
@@ -425,10 +501,27 @@ fn parents(rules: &mut Rules, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `paths` in `home`, and where they lead if they are links.
+fn resolved(home: &Path, paths: &[&str]) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = paths
+        .iter()
+        .map(|path| home.join(path))
+        .flat_map(|path| [std::fs::canonicalize(&path).unwrap_or(path.clone()), path])
+        .collect();
+    found.dedup();
+    found
+}
+
+/// Rules in order. Lines that start with `#` explain the ones after them.
 #[derive(Default)]
 struct Rules(Vec<String>);
 
 impl Rules {
+    /// Says what the next rules add to fnox's own sandbox.
+    fn not_in_fnox(&mut self, what: &str) {
+        self.0.push(format!("{NOT_IN_FNOX}{what}."));
+    }
+
     fn allow(&mut self, access: &str, target: &str) {
         self.push("allow", access, target);
     }

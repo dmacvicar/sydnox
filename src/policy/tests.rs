@@ -107,6 +107,7 @@ impl Fixture {
         prepare(&root, &mut config, &mut extras);
         let cwd = root.join("project");
         extras.git = git::discover(&cwd);
+        extras.home = hidden.then(|| root.clone());
         let fnox_policy = |config: &ProxyConfig| {
             SandboxPolicy::build(PolicyInputs {
                 cwd: cwd.clone(),
@@ -229,6 +230,7 @@ fn only_the_compat_list_relaxes_syd() {
     let relaxed: Vec<&str> = rules
         .iter()
         .map(String::as_str)
+        .filter(|rule| !rule.starts_with('#'))
         .filter(|rule| rule.contains("allow_unsafe") || rule.ends_with(":off"))
         .collect();
     let listed: Vec<&str> = COMPAT.iter().map(|compat| compat.rule).collect();
@@ -308,6 +310,67 @@ fn secrets_are_hidden() {
     ];
     fixture.check(false, &["read", "stat", "net/connect"], &paths);
     fixture.check(false, CHANGE, &paths);
+}
+
+#[test]
+fn sydnox_hides_more_than_fnox() {
+    let paths = [".bash_history", ".docker/contexts/x", ".mozilla/firefox/x"];
+    let fixture = Fixture::new(|_, config, _| {
+        // Also when the command works in the home folder.
+        config.sandbox_allow_write = vec!["~".into()];
+    });
+    fixture.check(false, &["read", "stat", "write"], &paths);
+    fixture.check(false, &["rename"], &[".config", ".local/share"]);
+
+    let shown = Fixture::with_credentials(false, |_, _, _| {});
+    shown.check(true, &["read"], &paths);
+
+    let asked = Fixture::new(|root, _, extras| {
+        extras.allow_read = vec![root.join(".docker")];
+    });
+    asked.check(true, &["read"], &[".docker/config.json"]);
+    asked.check(false, CHANGE, &[".docker/config.json"]);
+}
+
+/// What fnox hides in a home folder where nothing exists yet.
+fn hidden_by_fnox(home: &Path) -> Vec<PathBuf> {
+    let policy = SandboxPolicy::build(PolicyInputs {
+        cwd: home.to_path_buf(),
+        cwd_writable: true,
+        home: home.to_path_buf(),
+        account_home: None,
+        fnox_dirs: Vec::new(),
+        fnox_files: Vec::new(),
+        environment: Vec::new(),
+        system_paths: Vec::new(),
+        config: &ProxyConfig::default(),
+    });
+    policy.hide.into_iter().map(|hidden| hidden.path).collect()
+}
+
+#[test]
+fn what_fnox_hides_itself_is_not_listed_again() {
+    let home = tempfile::tempdir().unwrap();
+    let home = fs::canonicalize(home.path()).unwrap();
+    let theirs = hidden_by_fnox(&home);
+    assert!(theirs.contains(&home.join(".ssh")));
+    for path in HIDDEN.iter().flat_map(|hidden| hidden.paths) {
+        let covered = theirs.iter().any(|dir| home.join(path).starts_with(dir));
+        assert!(!covered, "fnox hides ~/{path} now: remove it from HIDDEN");
+    }
+}
+
+#[test]
+fn the_hidden_list_is_documented() {
+    let docs = include_str!("../../docs/security.md");
+    for hidden in HIDDEN {
+        let paths: Vec<String> = hidden.paths.iter().map(|p| format!("`~/{p}`")).collect();
+        let row = format!("| {} | {} |", hidden.holds, paths.join(", "));
+        assert!(
+            docs.contains(&row),
+            "docs/security.md lacks this row:\n{row}"
+        );
+    }
 }
 
 #[test]

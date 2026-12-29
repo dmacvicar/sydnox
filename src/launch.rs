@@ -142,7 +142,7 @@ pub fn apply_layer(sandbox: &mut Sandbox, layer: &Layer) -> Result<()> {
 
 /// Feeds the rules to Syd, which rejects any it does not understand.
 pub fn apply(sandbox: &mut Sandbox, rules: &[String]) -> Result<()> {
-    for rule in rules {
+    for rule in rules.iter().filter(|rule| !rule.starts_with('#')) {
         sandbox
             .config(rule)
             .map_err(|errno| anyhow!("Syd rejected the rule `{rule}`: {errno}"))?;
