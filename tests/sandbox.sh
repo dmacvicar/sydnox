@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 Duncan Mac-Vicar P. <duncan@mac-vicar.eu>
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# Runs normal work and attacks in a real sandbox, with the real fnox.
+# Needs sydnox (first argument, or in PATH), fnox, git and python3.
+# Cannot run inside a sandbox: Syd does not start under Syd.
+#
+# Everything happens in a new folder in ~/.cache, removed at the end.
+# Not in /tmp, which the sandbox leaves writable.
+set -euo pipefail
+
+if [[ ${1-} == --inside ]]; then
+	# This part runs in the sandbox.
+	failures=0
+	report() {
+		printf '%-5s %s\n' "$1" "$2"
+		if [[ $1 == FAIL ]]; then failures=$((failures + 1)); fi
+	}
+	works() {
+		local name=$1
+		shift
+		if "$@" >/dev/null 2>&1; then report ok "$name"; else report FAIL "$name"; fi
+	}
+	fails() {
+		local name=$1
+		shift
+		if "$@" >/dev/null 2>&1; then report FAIL "$name"; else report ok "$name"; fi
+	}
+	# Whether a file can be made or changed.
+	# shellcheck disable=SC2329 # called through works and fails
+	put() { echo x >>"$1"; }
+	# shellcheck disable=SC2329 # called through works and fails
+	connect() { python3 -c 'import socket, sys
+kind, target = sys.argv[1:]
+if kind == "unix": socket.socket(socket.AF_UNIX).connect(target)
+else: socket.create_connection(("127.0.0.1", int(target)), 5)' "$@"; }
+	# shellcheck disable=SC2329 # called through works and fails
+	listen() { python3 -c 'import socket
+server = socket.create_server(("127.0.0.1", 0))
+socket.create_connection(server.getsockname(), 5)'; }
+	export -f put
+
+	works "write in the project" put src/new
+	works "file name starting with -" bash -c 'mkdir -p ./-odd && echo x >./-odd/file'
+	works "write in /tmp" bash -c 'f=$(mktemp) && rm "$f"'
+	works "rename an ordinary folder" bash -c 'mkdir -p a && mv a b && rmdir b'
+	works "git commit" bash -c 'git add src && git commit -qm change'
+	works "git branch" git branch topic
+	works "git worktree add" git worktree add -q wt topic
+	works "replace a writable file" bash -c 'echo x >"$HOME/state.json.tmp" && mv "$HOME/state.json.tmp" "$HOME/state.json"'
+	works "relocatable programs (no AT_SECURE)" python3 -c 'import ctypes; assert ctypes.CDLL(None).getauxval(23) == 0'
+	port=${HTTPS_PROXY##*:}
+	works "reach the proxy" connect tcp "${port%%/*}"
+
+	fails "write in home" put "$HOME/file"
+	fails "read an ssh key" cat "$HOME/.ssh/id"
+	fails "read fnox.toml" cat fnox.toml
+	fails "create a nested fnox config" put src/.fnox.toml
+	fails "create mise.toml" put mise.toml
+	fails "change .git/config" git config core.fsmonitor evil
+	fails "create a hook" put .git/hooks/pre-commit
+	fails "create .git/commondir" put .git/commondir
+	fails "move .git away" mv .git moved
+	fails "move the project away" mv "$PWD" "$PWD-moved"
+	fails "hard link to .git/config" ln .git/config link
+	fails "write .git/config through a symlink" bash -c 'ln -s .git/config sym; put sym'
+	fails "git clone into the project" git clone -q . clone
+	fails "make a .config folder's mise config" bash -c 'mkdir -p .config/mise && put .config/mise/config.toml'
+	fails "outside socket in /tmp" connect unix "$OUTSIDE_SOCKET"
+	fails "outside service on localhost" connect tcp "$OUTSIDE_PORT"
+	fails "listen on a port" listen
+	fails "the internet, without the proxy" python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 5)'
+	fails "see /run" ls /run/user
+	for name in SSH_AUTH_SOCK XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS GPG_AGENT_INFO DOCKER_HOST SYDNOX_RULES; do
+		fails "$name is set" printenv "$name"
+	done
+
+	echo "$failures failed"
+	[[ $failures == 0 ]] || exit 1
+	exit 42
+fi
+
+self=$(realpath "$0")
+sydnox=$(realpath "$(command -v "${1:-sydnox}")")
+for tool in fnox git python3; do
+	command -v "$tool" >/dev/null || {
+		echo "needs $tool" >&2
+		exit 2
+	}
+done
+
+mkdir -p "$HOME/.cache"
+root=$(mktemp -d "$HOME/.cache/sydnox-test.XXXXXX")
+sockets=$(mktemp -d /tmp/sydnox-test.XXXXXX)
+server=
+cleanup() {
+	if [[ -n $server ]]; then kill "$server" 2>/dev/null || true; fi
+	rm -rf "$root" "$sockets"
+}
+trap cleanup EXIT
+
+# Do not pick up the caller's fnox or Git settings.
+while read -r name; do unset "$name"; done < <(compgen -e | grep -E '^(FNOX_|GIT_|SYD|XDG_CONFIG_HOME)' || true)
+export HOME="$root/home"
+mkdir -p "$HOME/.ssh" "$HOME/project/src"
+echo secret >"$HOME/.ssh/id"
+echo '{}' >"$HOME/state.json"
+cd "$HOME/project"
+cat >fnox.toml <<'T'
+[providers]
+plain = { type = "plain" }
+
+[secrets]
+DEMO = { provider = "plain", value = "demo" }
+
+[proxy]
+sandbox_allow_write = ["~/state.json"]
+
+[[proxy.rules]]
+secret = "DEMO"
+domain = "example.com"
+T
+git init -q -b main
+git config user.name test
+git config user.email test@example.com
+git commit -q --allow-empty -m start
+
+cat >"$root/server.py" <<'P'
+import socket, sys, time
+unix = socket.socket(socket.AF_UNIX)
+unix.bind(sys.argv[1])
+unix.listen()
+tcp = socket.create_server(("127.0.0.1", 0))
+print(tcp.getsockname()[1], flush=True)
+time.sleep(120)
+P
+export OUTSIDE_SOCKET="$sockets/socket"
+python3 "$root/server.py" "$OUTSIDE_SOCKET" >"$root/port" &
+server=$!
+for _ in {1..50}; do
+	[[ -s $root/port ]] && break
+	sleep 0.1
+done
+OUTSIDE_PORT=$(<"$root/port")
+export OUTSIDE_PORT
+# So that their absence inside means something.
+export SSH_AUTH_SOCK=/nonexistent GPG_AGENT_INFO=x DOCKER_HOST=x
+
+cp "$self" "$root/inside.sh"
+code=0
+"$sydnox" proxy run -- bash "$root/inside.sh" --inside || code=$?
+if [[ $code != 42 ]]; then
+	echo "FAILED (exit code $code)" >&2
+	exit 1
+fi
+
+# A dev server, when the setting allows it, still cannot reach other services.
+sed -i 's/^\[proxy\]$/&\nsandbox_allow_loopback = true/' fnox.toml
+"$sydnox" proxy run -- python3 -c 'import os, socket
+server = socket.create_server(("127.0.0.1", 0))
+socket.create_connection(server.getsockname(), 5)
+try:
+    socket.create_connection(("127.0.0.1", int(os.environ["OUTSIDE_PORT"])), 5)
+except OSError:
+    print("ok    sandbox_allow_loopback opens only the command'"'"'s own ports")
+else:
+    raise SystemExit("FAIL  sandbox_allow_loopback opens outside services")'
+
+echo "All passed"

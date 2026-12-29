@@ -1,0 +1,42 @@
+[package]
+name = "sydnox"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+authors = ["Duncan Mac-Vicar P. <duncan@mac-vicar.eu>"]
+license = "GPL-3.0-only"
+description = "Experimental Syd-based Linux sandbox for the fnox credential proxy"
+repository = "https://github.com/dmacvicar/sydnox"
+readme = "README.md"
+# Released as a binary on GitHub only.
+publish = false
+
+[dependencies]
+anyhow = "1"
+# Only the config loader and the sandbox policy are used, so the cloud
+# providers are left out.
+fnox = { version = "1.57", default-features = false }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Syd's library interface is not stable: pin it, and compare src/launch.rs with
+# Syd's src/syd.rs on every update.
+syd = { version = "=3.60.0", default-features = false, features = ["log"] }
+
+# The allocator Syd's own program uses. It needs 4k pages, which are a given
+# only here.
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+hardened-malloc = { version = "16.0", default-features = false, features = ["seal", "tiny"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 1
+
+[profile.release]
+lto = "thin"
+strip = true
+# As Syd's own release profile.
+overflow-checks = true
+panic = "unwind"

@@ -1,0 +1,25 @@
+# Copy to mise.toml and run `mise trust && mise install`.
+# Cargo goes through mbx's shared compiler cache (https://mr-boxington.jdx.dev).
+[tools]
+rust = { version = "stable", mr_boxington = true, components = "clippy,rustfmt" }
+mr-boxington = "latest"
+fnox = "latest"
+shellcheck = "latest"
+shfmt = "latest"
+
+[settings]
+experimental = true
+
+[tasks.test]
+run = "cargo test --locked"
+
+[tasks."test:sandbox"]
+run = ["cargo build --locked", "tests/sandbox.sh target/debug/sydnox"]
+
+[tasks.lint]
+run = [
+  "cargo fmt --check",
+  "cargo clippy --locked --all-targets -- -D warnings",
+  "shellcheck tests/sandbox.sh",
+  "shfmt -d tests/sandbox.sh",
+]

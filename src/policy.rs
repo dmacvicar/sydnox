@@ -1,0 +1,387 @@
+// Copyright (C) 2026 Duncan Mac-Vicar P. <duncan@mac-vicar.eu>
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Turns fnox's sandbox policy into Syd rules.
+//!
+//! fnox decides what is hidden, writable and read-only. This module says the
+//! same to Syd, and adds what only Syd can express: rules by name for files
+//! that do not exist yet, anywhere in the tree.
+//!
+//! In Syd the last matching rule wins, so the order here matters: open the
+//! working directory first, then take the protected paths back out.
+
+use crate::git::{self, GitDirs};
+use anyhow::{Result, bail};
+use fnox::sandbox::SandboxPolicy;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// Everything that changes a file or folder.
+const WRITE: &str = "wpath,cpath,tpath,spath,fattr,fown,dpath,mktemp,net/bind";
+
+/// Everything that only looks at one.
+const READ: &str = "rpath,lpath,stat";
+
+/// Taking a folder away from its name. Syd checks a rename against the
+/// folder's own path only, so without this a command could move a parent of a
+/// protected file, edit the file under its new name, and move it back.
+const MOVE: &str = "delete,rename,rmdir";
+
+/// Shared folders for temporary files.
+const TEMP: &[&str] = &["/tmp", "/var/tmp", "/dev/shm"];
+
+/// Whether `path` is in a shared folder for temporary files.
+pub fn is_temporary(path: &Path) -> bool {
+    TEMP.iter().any(|dir| path.starts_with(dir))
+}
+
+/// Where X11, tmux and ssh-agent make sockets, for those started later.
+const FOREIGN: &[&str] = &[
+    "/tmp/.X11-unix/***",
+    "/tmp/.ICE-unix/***",
+    "/tmp/tmux-*/***",
+    "/tmp/ssh-*/***",
+];
+
+/// Switches that Syd needs for ordinary development tools.
+const OPTIONS: &[&str] = &[
+    "include_profile off",
+    // Claude Code (a Bun executable) is not position-independent.
+    "trace/allow_unsafe_exec_nopie:1",
+    // Claude Code keeps files in folders whose names start with "-".
+    "trace/allow_unsafe_filename:1",
+    // Syd starts programs in glibc's "secure" mode, which ignores $ORIGIN and
+    // LD_LIBRARY_PATH. rustc and other relocatable tools do not start then.
+    "trace/allow_unsafe_exec_libc:1",
+    // fnox has already removed the real secrets. Syd's own filter would also
+    // drop the placeholders and the proxy and CA variables.
+    "trace/allow_unsafe_env:1",
+    // Check everything but exec, which fnox does not restrict either.
+    "sandbox/all-x:on",
+];
+
+/// Devices every program may use, as in fnox's bwrap sandbox.
+const DEVICES: &[&str] = &[
+    "/dev/null",
+    "/dev/zero",
+    "/dev/full",
+    "/dev/random",
+    "/dev/urandom",
+    "/dev/tty",
+    "/dev/ptmx",
+    "/dev/pts/***",
+    "/dev/shm/***",
+    "/dev/fd",
+    "/dev/stdin",
+    "/dev/stdout",
+    "/dev/stderr",
+];
+
+/// Kernel objects that are not files. curl, Node and Bun need them.
+const OBJECTS: &[&str] = &[
+    "!pipe",
+    "!fifo",
+    "!eventpoll",
+    "!eventfd",
+    "!signalfd",
+    "!timerfd",
+    "!inotify",
+    "!pidfd",
+    "!secretmem",
+    "!memfd:**",
+    "!memfd-hugetlb:**",
+    "!io_uring",
+    "!notification_pipe",
+];
+
+/// fnox config files, anywhere. They cannot be read or created.
+const FNOX_FILES: &[&str] = &["/**/fnox*.toml", "/**/.fnox*.toml"];
+
+/// mise config files, anywhere. They can be read, but not created or changed:
+/// mise runs tasks and hooks from them outside the sandbox.
+const MISE_FILES: &[&str] = &[
+    "/**/mise.toml",
+    "/**/mise.*.toml",
+    "/**/.mise.toml",
+    "/**/.mise.*.toml",
+    "/**/mise/config.toml",
+    "/**/mise/config.*.toml",
+    "/**/mise/conf.d/***",
+    "/**/.mise/***",
+];
+
+/// Folders whose name makes the files in them mise config.
+const MISE_DIRS: &[&str] = &["/**/mise", "/**/.mise"];
+
+/// Files in a Git folder that make Git run programs, or that send it to
+/// another config that does.
+const GIT_FILES: &[&str] = &[
+    "hooks/***",
+    "config",
+    "config.worktree",
+    "commondir",
+    "worktrees/*/config.worktree",
+    "modules/**/hooks/***",
+    "modules/**/config",
+    "modules/**/config.worktree",
+];
+
+/// What the rules are built from, besides fnox's policy.
+#[derive(Debug, Default)]
+pub struct Extras {
+    /// `sandbox_allow_read`, resolved.
+    pub allow_read: Vec<PathBuf>,
+    pub git: Option<GitDirs>,
+    /// Sockets and terminals that belong to programs outside the sandbox.
+    pub foreign: Vec<PathBuf>,
+    /// sydnox's own files.
+    pub own_files: Vec<PathBuf>,
+    /// The user's additional Syd rules.
+    pub rules: Vec<String>,
+}
+
+pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
+    let mut rules = Rules::default();
+    rules.0.extend(OPTIONS.iter().map(|rule| rule.to_string()));
+
+    // Read everything, write nothing.
+    rules.allow("all-x", "/***");
+    if let Some(readable) = &policy.readable {
+        rules.deny("all-x", "/***");
+        for path in readable {
+            rules.allow(READ, &tree(path)?);
+            parents(&mut rules, path)?;
+        }
+        for (link, _) in &policy.links {
+            rules.allow(READ, text(link)?);
+            parents(&mut rules, link)?;
+        }
+        rules.allow(READ, "/proc/***");
+    }
+    rules.deny(WRITE, "/***");
+    for dir in TEMP {
+        rules.allow("all-x", &format!("{dir}/***"));
+    }
+    rules.allow("wpath", "/proc/self/***");
+    rules.allow("wpath", "/proc/thread-self/***");
+
+    rules.deny("all-x", "/dev/***");
+    rules.allow(READ, "/dev");
+    for device in DEVICES {
+        rules.allow("all-x", device);
+    }
+    for device in &policy.devices {
+        rules.allow("all-x", &tree(device)?);
+        parents(&mut rules, device)?;
+    }
+    for (link, _) in &policy.device_links {
+        rules.allow(READ, text(link)?);
+        parents(&mut rules, link)?;
+    }
+    for object in OBJECTS {
+        rules.allow("all-x", object);
+    }
+
+    // D-Bus, gpg-agent, Docker, the fnox daemon.
+    rules.deny("all-x", "/run/***");
+
+    for path in &policy.writable {
+        rules.allow("all-x", &tree(path)?);
+        if path.is_file() {
+            // Programs save a file by renaming a temporary one over it, such
+            // as ~/.claude.json.tmp.1234.
+            rules.allow("all-x", &format!("{}.*", text(path)?));
+        }
+        if policy.readable.is_some() {
+            parents(&mut rules, path)?;
+        }
+    }
+
+    for pattern in FNOX_FILES {
+        rules.deny("all-x", pattern);
+    }
+    for path in &extras.allow_read {
+        rules.allow(READ, &tree(path)?);
+    }
+    for hidden in &policy.hide {
+        rules.deny("all-x", &tree(&hidden.path)?);
+    }
+    for pattern in FOREIGN {
+        rules.deny("all-x", pattern);
+    }
+    for path in &extras.foreign {
+        rules.deny("all-x", &pattern(path));
+    }
+
+    git_rules(&mut rules, policy, extras.git.as_ref())?;
+    for pattern in MISE_FILES {
+        rules.deny(WRITE, pattern);
+    }
+    for pattern in MISE_DIRS {
+        rules.deny(MOVE, pattern);
+    }
+    for path in policy.read_only.iter().chain(&extras.own_files) {
+        rules.deny(WRITE, &tree(path)?);
+    }
+
+    // The folders that lead to a protected path must stay where they are.
+    let git = extras.git.iter();
+    let protected = policy
+        .hide
+        .iter()
+        .map(|hidden| &hidden.path)
+        .chain(&policy.read_only)
+        .chain(&extras.own_files)
+        .chain(git.flat_map(|git| [&git.common, &git.dir]))
+        .chain(&policy.writable);
+    let mut fixed = BTreeSet::new();
+    for path in protected {
+        fixed.extend(
+            path.ancestors()
+                .skip(1)
+                .filter(|path| *path != Path::new("/")),
+        );
+    }
+    let folders = policy.writable.iter().filter(|path| path.is_dir());
+    fixed.extend(folders.map(PathBuf::as_path));
+    for path in fixed {
+        rules.deny(MOVE, text(path)?);
+    }
+
+    network(&mut rules, policy);
+    rules.0.extend(extras.rules.iter().cloned());
+    Ok(rules.0)
+}
+
+/// The rules that make one file read-only.
+pub fn read_only_file(path: &Path) -> Result<[String; 2]> {
+    let path = text(path)?;
+    Ok([
+        format!("allow/{READ}+{path}"),
+        format!("deny/{WRITE}+{path}"),
+    ])
+}
+
+fn git_rules(rules: &mut Rules, policy: &SandboxPolicy, git: Option<&GitDirs>) -> Result<()> {
+    if let Some(git) = git {
+        for dir in [&git.dir, &git.common] {
+            rules.allow("all-x", &tree(dir)?);
+        }
+    }
+    // Every repository in a writable folder, including ones made later.
+    for path in policy.writable.iter().filter(|path| path.is_dir()) {
+        let nested = format!("{}/**/.git", text(path)?);
+        for file in GIT_FILES {
+            rules.deny(WRITE, &format!("{nested}/{file}"));
+        }
+        for dir in ["", "/modules", "/worktrees"] {
+            rules.deny(MOVE, &format!("{nested}{dir}"));
+        }
+    }
+    let Some(git) = git else { return Ok(()) };
+    let mut dirs = vec![git.common.clone(), git.dir.clone()];
+    dirs.extend(git::submodules(&git.common));
+    dirs.sort();
+    dirs.dedup();
+    for dir in &dirs {
+        let name = text(dir)?;
+        for file in GIT_FILES {
+            rules.deny(WRITE, &format!("{name}/{file}"));
+        }
+        for dir in ["", "/modules", "/worktrees"] {
+            rules.deny(MOVE, &format!("{name}{dir}"));
+        }
+        // A submodule named `a/b` is moved along with `a`.
+        for parent in dir.ancestors().skip(1) {
+            if parent.starts_with(&git.common) {
+                rules.deny(MOVE, text(parent)?);
+            }
+        }
+    }
+    if git.dir != git.common {
+        // Where Git reads that this is a worktree of that repository.
+        rules.deny(WRITE, &format!("{}/gitdir", text(&git.dir)?));
+    }
+    if git.dot_git != git.dir {
+        rules.deny(WRITE, text(&git.dot_git)?);
+    }
+    Ok(())
+}
+
+/// Nothing but the proxy, whose port is added once fnox has chosen it.
+fn network(rules: &mut Rules, policy: &SandboxPolicy) {
+    // socketpair(2), which works like a pipe.
+    rules.allow("net/bind,net/connect", "!unnamed");
+    if policy.loopback {
+        // The command may connect to ports it listens on itself, and not to
+        // others: unlike bwrap, Syd shares the machine's own loopback.
+        rules.0.push("trace/allow_safe_bind:1".into());
+        rules.allow("net/bind", "loopback!0-65535");
+    }
+    for port in &policy.loopback_ports {
+        rules.allow("cnet", &format!("tcp!127.0.0.1!{port}"));
+    }
+}
+
+/// Lets a program walk down to `path` when only some paths can be read.
+fn parents(rules: &mut Rules, path: &Path) -> Result<()> {
+    for parent in path.ancestors().skip(1) {
+        rules.allow("walk,stat,chdir", text(parent)?);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Rules(Vec<String>);
+
+impl Rules {
+    fn allow(&mut self, access: &str, target: &str) {
+        self.push("allow", access, target);
+    }
+
+    fn deny(&mut self, access: &str, target: &str) {
+        self.push("deny", access, target);
+    }
+
+    fn push(&mut self, action: &str, access: &str, target: &str) {
+        self.0.push(format!("{action}/{access}+{target}"));
+    }
+}
+
+/// `path` and everything in it.
+fn tree(path: &Path) -> Result<String> {
+    let path = text(path)?;
+    Ok(format!("{}/***", path.trim_end_matches('/')))
+}
+
+/// `path` as it can be written in a rule. A path with characters that mean
+/// something else there is an error, not a rule that matches something else.
+fn text(path: &Path) -> Result<&str> {
+    let special = |c: char| "*?[]{}\\$".contains(c) || c.is_control();
+    match path.to_str() {
+        Some(text) if path.is_absolute() && !text.contains(special) && text.trim() == text => {
+            Ok(text)
+        }
+        _ => bail!(
+            "cannot write a sandbox rule for {}: rename it without special characters \
+             (* ? [ ] {{ }} \\ $)",
+            path.display()
+        ),
+    }
+}
+
+/// `path` for a deny rule, with `?` for characters [`text`] refuses. Any
+/// program can put a socket with an odd name in /tmp, and that must not keep
+/// sydnox from starting. The rule may match a little more than `path`.
+fn pattern(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let plain = |byte: u8| byte.is_ascii_graphic() && !b"*?[]{}\\$".contains(&byte);
+    path.as_os_str()
+        .as_bytes()
+        .iter()
+        .map(|&byte| if plain(byte) { byte as char } else { '?' })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

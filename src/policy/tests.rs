@@ -1,0 +1,441 @@
+// Copyright (C) 2026 Duncan Mac-Vicar P. <duncan@mac-vicar.eu>
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Checks what the rules decide, using Syd's own parser and wildcard matcher.
+//! `tests/sandbox.sh` checks the same with a real sandbox.
+
+use super::*;
+use fnox::config::ProxyConfig;
+use fnox::sandbox::PolicyInputs;
+use std::fs;
+use syd::path::XPathBuf;
+use syd::wildmatch::{MatchMethod, get_match_method, globmatch};
+
+/// The single accesses behind Syd's shorthands.
+fn expand(access: &str) -> Vec<&str> {
+    let all = [
+        "read",
+        "readdir",
+        "walk",
+        "list",
+        "stat",
+        "chdir",
+        "readlink",
+        "write",
+        "truncate",
+        "create",
+        "delete",
+        "rename",
+        "mkdir",
+        "rmdir",
+        "mkfifo",
+        "symlink",
+        "chmod",
+        "chattr",
+        "utime",
+        "chown",
+        "chgrp",
+        "mkbdev",
+        "mkcdev",
+        "mktemp",
+        "net/bind",
+        "net/connect",
+    ];
+    access
+        .split(',')
+        .flat_map(|name| match name {
+            "all-x" => all.to_vec(),
+            "rpath" => vec!["read", "readdir"],
+            "lpath" => vec!["walk", "list", "chdir", "readlink"],
+            "wpath" => vec!["write", "truncate"],
+            "cpath" => vec!["create", "delete", "rename"],
+            "tpath" => vec!["mkdir", "rmdir"],
+            "spath" => vec!["mkfifo", "symlink"],
+            "fattr" => vec!["chmod", "chattr", "utime"],
+            "fown" => vec!["chown", "chgrp"],
+            "dpath" => vec!["mkbdev", "mkcdev"],
+            "cnet" => vec!["net/connect"],
+            name => {
+                assert!(all.contains(&name), "unknown access {name}");
+                vec![name]
+            }
+        })
+        .collect()
+}
+
+fn matches(pattern: &str, path: &str) -> bool {
+    let mut pattern = XPathBuf::from(pattern.to_string());
+    let (method, split) = get_match_method(&mut pattern).unwrap();
+    globmatch(pattern.as_bytes(), path.as_bytes(), method)
+        || split
+            .is_some_and(|split| globmatch(split.as_bytes(), path.as_bytes(), MatchMethod::Glob))
+}
+
+struct Fixture {
+    _guard: tempfile::TempDir,
+    root: PathBuf,
+    rules: Vec<String>,
+}
+
+impl Fixture {
+    /// A home with a project in it, and fnox's own policy for them.
+    fn new(prepare: impl FnOnce(&Path, &mut ProxyConfig, &mut Extras)) -> Self {
+        // Not in /tmp, which is writable anyway.
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        let base = fs::canonicalize(base).unwrap();
+        let guard = tempfile::tempdir_in(base).unwrap();
+        let root = guard.path().to_path_buf();
+        for dir in ["project/.git/hooks", "project/src", ".ssh", ".config/fnox"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let mut config = ProxyConfig::default();
+        let mut extras = Extras::default();
+        prepare(&root, &mut config, &mut extras);
+        let cwd = root.join("project");
+        extras.git = git::discover(&cwd);
+        let policy = SandboxPolicy::build(PolicyInputs {
+            cwd,
+            cwd_writable: true,
+            home: root.clone(),
+            account_home: None,
+            fnox_dirs: vec![root.join(".config/fnox")],
+            fnox_files: vec![root.join("project/keys/age.txt")],
+            environment: Vec::new(),
+            system_paths: vec!["/usr".into()],
+            config: &config,
+        });
+        let rules = build(&policy, &extras).unwrap();
+        Self {
+            _guard: guard,
+            root,
+            rules,
+        }
+    }
+
+    fn plain() -> Self {
+        Self::new(|_, _, _| {})
+    }
+
+    /// Whether Syd would allow `access` to `path`: the last rule that matches
+    /// decides. A relative path is in the fixture's home.
+    fn allows(&self, access: &str, path: &str) -> bool {
+        let path = self.root.join(path);
+        // Syd drops a trailing slash too.
+        let path = path.to_str().unwrap();
+        let path = path
+            .strip_suffix('/')
+            .filter(|path| !path.is_empty())
+            .unwrap_or(path);
+        self.rules
+            .iter()
+            .rev()
+            .find_map(|rule| {
+                let (action, rest) = rule.split_once('/')?;
+                let (accesses, pattern) = rest.split_once('+')?;
+                let fits = pattern.starts_with('/')
+                    && expand(accesses).contains(&access)
+                    && matches(pattern, path);
+                fits.then_some(action == "allow")
+            })
+            .unwrap_or(false)
+    }
+
+    #[track_caller]
+    fn check(&self, expected: bool, accesses: &[&str], paths: &[&str]) {
+        for path in paths {
+            for access in accesses {
+                assert_eq!(self.allows(access, path), expected, "{access} {path}");
+            }
+        }
+    }
+}
+
+const CHANGE: &[&str] = &["write", "truncate", "create", "delete", "rename", "chmod"];
+
+#[test]
+fn syd_accepts_every_rule() {
+    let fixture = Fixture::new(|root, config, extras| {
+        config.sandbox_allow_loopback = true;
+        config.sandbox_allow_loopback_ports = vec![5432];
+        config.sandbox_readable = Some(vec!["~/project".into()]);
+        config.sandbox_allow_read = vec!["~/.ssh".into()];
+        extras.allow_read = vec![root.join(".ssh")];
+        extras.foreign = vec!["/tmp/a b/[1]*$x".into(), "/dev/pts/3".into()];
+    });
+    let mut sandbox = syd::sandbox::Sandbox::default();
+    crate::launch::apply(&mut sandbox, &fixture.rules).unwrap();
+}
+
+#[test]
+fn a_bad_rule_is_an_error() {
+    let mut sandbox = syd::sandbox::Sandbox::default();
+    assert!(crate::launch::apply(&mut sandbox, &["allow/nonsense+/***".into()]).is_err());
+}
+
+#[test]
+fn keeps_the_switches_that_tools_need() {
+    let rules = Fixture::plain().rules;
+    for option in [
+        "trace/allow_unsafe_filename:1",
+        "trace/allow_unsafe_exec_libc:1",
+        "trace/allow_unsafe_exec_nopie:1",
+        "trace/allow_unsafe_env:1",
+    ] {
+        assert!(rules.iter().any(|rule| rule == option), "{option}");
+    }
+}
+
+#[test]
+fn work_in_the_project_is_possible() {
+    let fixture = Fixture::plain();
+    let paths = [
+        "project/src/main.rs",
+        "project/-odd-name",
+        "project/.git/index",
+        "project/.git/HEAD.lock",
+        "project/.git/refs/heads/topic",
+        "/tmp/scratch",
+        "/dev/shm/x",
+    ];
+    fixture.check(true, CHANGE, &paths);
+    fixture.check(true, &["read", "stat"], &paths);
+    fixture.check(true, &["mkdir"], &["project/new", "project/sub/.git"]);
+    fixture.check(true, &["write", "read"], &["/dev/null", "/dev/tty"]);
+}
+
+#[test]
+fn the_rest_is_read_only() {
+    let fixture = Fixture::plain();
+    let paths = [".bashrc", "other/file", "/etc/passwd", "/usr/bin/env"];
+    fixture.check(false, CHANGE, &paths);
+    fixture.check(true, &["read", "stat"], &paths);
+    fixture.check(false, &["net/bind", "mktemp"], &["other/file"]);
+}
+
+#[test]
+fn secrets_are_hidden() {
+    let fixture = Fixture::plain();
+    let paths = [
+        ".ssh",
+        ".ssh/id_ed25519",
+        ".config/fnox/config.toml",
+        "project/fnox.toml",
+        "project/deep/down/.fnox.local.toml",
+        "project/keys/age.txt",
+        "/run/user/1000/bus",
+        "/run/docker.sock",
+    ];
+    fixture.check(false, &["read", "stat", "net/connect"], &paths);
+    fixture.check(false, CHANGE, &paths);
+}
+
+#[test]
+fn git_config_and_hooks_are_read_only_even_when_missing() {
+    let fixture = Fixture::plain();
+    let paths = [
+        "project/.git/config",
+        "project/.git/config.worktree",
+        "project/.git/commondir",
+        "project/.git/hooks/pre-commit",
+        "project/.git/modules/a/b/config",
+        "project/.git/modules/a/hooks/post-checkout",
+        "project/.git/worktrees/wt/config.worktree",
+        "project/vendor/dep/.git/config",
+        "project/vendor/dep/.git/hooks/pre-push",
+    ];
+    fixture.check(false, CHANGE, &paths);
+    fixture.check(true, &["read", "stat"], &paths);
+}
+
+#[test]
+fn mise_config_is_read_only() {
+    let fixture = Fixture::plain();
+    let paths = [
+        "project/mise.toml",
+        "project/a/.mise.local.toml",
+        "project/.config/mise.toml",
+        "project/.config/mise/config.toml",
+        "project/.config/mise/conf.d/x.toml",
+        "project/.mise/config.toml",
+    ];
+    fixture.check(false, CHANGE, &paths);
+    fixture.check(true, &["read"], &paths);
+    // A checkout of mise itself, and folders that happen to have the name.
+    fixture.check(true, CHANGE, &["project/mise/src/main.rs"]);
+}
+
+#[test]
+fn protected_files_cannot_be_moved_with_their_folder() {
+    let fixture = Fixture::plain();
+    fixture.check(
+        false,
+        &["rename", "delete", "rmdir"],
+        &[
+            "project",
+            "project/.git",
+            "project/.git/modules",
+            "project/vendor/dep/.git",
+            "project/keys",
+            "project/.config/mise",
+        ],
+    );
+    // Ordinary folders can be.
+    fixture.check(true, &["rename", "delete", "rmdir"], &["project/src"]);
+}
+
+#[test]
+fn linked_worktree_can_commit_but_not_change_the_repository_setup() {
+    let fixture = Fixture::new(|root, _, _| {
+        let main = root.join("main/.git");
+        let dir = main.join("worktrees/wt");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(main.join("modules/a/b")).unwrap();
+        fs::write(main.join("modules/a/b/HEAD"), "").unwrap();
+        fs::remove_dir_all(root.join("project/.git")).unwrap();
+        let dot_git = root.join("project/.git");
+        fs::write(&dot_git, format!("gitdir: {}\n", dir.display())).unwrap();
+        fs::write(dir.join("commondir"), "../..\n").unwrap();
+        fs::write(dir.join("gitdir"), format!("{}\n", dot_git.display())).unwrap();
+    });
+    fixture.check(
+        true,
+        CHANGE,
+        &[
+            "main/.git/objects/ab/cdef",
+            "main/.git/refs/heads/topic",
+            "main/.git/worktrees/wt/index",
+        ],
+    );
+    fixture.check(
+        false,
+        CHANGE,
+        &[
+            "main/.git/config",
+            "main/.git/hooks/pre-commit",
+            "main/.git/worktrees/wt/commondir",
+            "main/.git/worktrees/wt/gitdir",
+            "main/.git/worktrees/wt/config.worktree",
+            "main/src/lib.rs",
+            "project/.git",
+        ],
+    );
+    fixture.check(
+        false,
+        &["rename"],
+        &[
+            "main/.git",
+            "main/.git/worktrees",
+            "main/.git/worktrees/wt",
+            "main/.git/modules/a",
+            "main/.git/modules/a/b",
+        ],
+    );
+}
+
+#[test]
+fn settings_open_what_they_name() {
+    let fixture = Fixture::new(|root, config, extras| {
+        fs::create_dir_all(root.join(".claude")).unwrap();
+        config.sandbox_allow_write = vec!["~/.claude".into()];
+        config.sandbox_allow_read = vec!["~/.ssh".into()];
+        config.sandbox_deny_read = vec!["~/project/src".into()];
+        extras.allow_read = vec![root.join(".ssh")];
+    });
+    fixture.check(true, CHANGE, &[".claude/settings.json"]);
+    fixture.check(true, &["read"], &[".ssh/config"]);
+    fixture.check(false, CHANGE, &[".ssh/config"]);
+    fixture.check(false, &["read"], &["project/src/main.rs"]);
+}
+
+#[test]
+fn a_writable_file_can_be_replaced() {
+    let fixture = Fixture::new(|root, config, _| {
+        fs::write(root.join(".claude.json"), "{}").unwrap();
+        config.sandbox_allow_write = vec!["~/.claude.json".into()];
+    });
+    fixture.check(true, CHANGE, &[".claude.json", ".claude.json.tmp.12"]);
+    fixture.check(true, &["mkdir", "rmdir"], &[".claude.json.lock"]);
+    fixture.check(false, CHANGE, &[".claude.jsonx", ".claude"]);
+}
+
+#[test]
+fn sandbox_readable_hides_the_rest() {
+    let fixture = Fixture::new(|_, config, _| {
+        config.sandbox_readable = Some(Vec::new());
+    });
+    fixture.check(
+        true,
+        &["read"],
+        &[
+            "/usr/bin/env",
+            "project/src/main.rs",
+            "/tmp/x",
+            "/proc/self/maps",
+        ],
+    );
+    fixture.check(true, CHANGE, &["project/src/main.rs"]);
+    fixture.check(false, CHANGE, &["/usr/bin/env"]);
+    fixture.check(true, &["stat", "walk"], &["", "/"]);
+    fixture.check(false, &["read"], &["other/file", "/srv/data"]);
+}
+
+#[test]
+fn devices_and_foreign_sockets_are_closed() {
+    let fixture = Fixture::new(|_, _, extras| {
+        extras.foreign = vec![
+            "/tmp/keepassxc.socket".into(),
+            "/tmp/odd [1]*/s".into(),
+            "/dev/pts/3".into(),
+        ];
+    });
+    fixture.check(false, &["read", "write"], &["/dev/kmsg", "/dev/dri/card0"]);
+    fixture.check(
+        false,
+        &["read", "write", "net/connect"],
+        &[
+            "/tmp/keepassxc.socket",
+            "/tmp/odd [1]*/s",
+            "/tmp/tmux-1000/default",
+            "/tmp/.X11-unix/X0",
+            "/dev/pts/3",
+        ],
+    );
+    fixture.check(true, &["read", "write"], &["/dev/pts/4"]);
+}
+
+#[test]
+fn network_is_closed_unless_opened() {
+    let network = |rules: &[String]| -> Vec<String> {
+        let opens = |rule: &&String| rule.starts_with("allow/") && rule.contains('!');
+        let is_address = |rule: &&String| rule.contains("tcp!") || rule.contains("loopback");
+        rules
+            .iter()
+            .filter(opens)
+            .filter(is_address)
+            .cloned()
+            .collect()
+    };
+    assert!(network(&Fixture::plain().rules).is_empty());
+
+    let open = Fixture::new(|_, config, _| {
+        config.sandbox_allow_loopback = true;
+        config.sandbox_allow_loopback_ports = vec![5432];
+    });
+    assert_eq!(
+        network(&open.rules),
+        [
+            "allow/net/bind+loopback!0-65535",
+            "allow/cnet+tcp!127.0.0.1!5432"
+        ]
+    );
+}
+
+#[test]
+fn paths_that_would_change_a_rule_are_refused() {
+    for path in [
+        "/a/*", "/a/[id]", "/a/$HOME", "/a/{b}", "/a\n", "relative", "/a ",
+    ] {
+        assert!(text(Path::new(path)).is_err(), "{path:?}");
+    }
+    assert!(text(Path::new("/a/-b c/+d!")).is_ok());
+}
