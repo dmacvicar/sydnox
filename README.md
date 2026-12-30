@@ -72,7 +72,7 @@ On Linux, with fnox 1.58:
 | Needs user namespaces              | yes                                      | no                   | no                                                |
 | Linux                              | any with user namespaces                 | 6.12 or later        | 5.19 or later                                     |
 
-Use fnox's bwrap sandbox if you want a private `/tmp`, or Git metadata that a command cannot touch at all. sydnox does not run on macOS; fnox's sandbox does.
+Use fnox's bwrap sandbox if you want a private `/tmp`, or if a command should not be able to change your repository's history. sydnox lets it commit, so it can also rewrite or delete local branches. sydnox does not run on macOS; fnox's sandbox does.
 
 ### Switching
 
@@ -96,7 +96,8 @@ cargo install --locked --git https://github.com/dmacvicar/sydnox
 
 ```sh
 sydnox run [OPTIONS] -- COMMAND        # run it in the sandbox
-sydnox policy [OPTIONS] [-- COMMAND]   # print the rules and where they come from
+sydnox policy [OPTIONS] [-- COMMAND]   # print what it could do
+sydnox policy --rules [-- COMMAND]     # print every Syd rule
 ```
 
 | Option                  | What it leaves out                                                                                                          |
@@ -125,7 +126,25 @@ The last rule that matches wins, in this order:
 3. `sydnox.syd-3` in each folder from `/` down to the current one.
 4. Protections that no file can open: `sydnox.syd-3`, Git hooks and config, mise config and `fnox*.toml`.
 
-`sydnox policy` prints all of them and names the files.
+`sydnox policy` shows the result for the current folder:
+
+```
+$ sydnox policy -- fnox proxy run -- claude
+Write      ~/src/infra, ~/.cache, ~/.npm, /tmp, /var/tmp, /dev/shm
+Read       everything that is not hidden
+Connect    the fnox proxy
+Hidden     ~/.ssh, ~/.aws, ~/.bash_history, ~/.mozilla, /run, other devices
+
+Your rules. They can change all of the above, and the last one wins:
+
+  ~/src/infra/sydnox.syd-3
+    allow/walk,stat,net/connect+/run/libvirt/***
+
+Always protected, whatever your rules say:
+
+Hidden     fnox*.toml
+Read-only  Git hooks and config, mise config, sydnox.syd-3, ~/.config/sydnox
+```
 
 A `sydnox.syd-3` in a cloned repository is used without asking, and can open anything except the last group. Run `sydnox policy` before you work in a project you do not trust.
 
