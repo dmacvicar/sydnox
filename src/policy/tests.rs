@@ -284,6 +284,9 @@ fn work_in_the_project_is_possible() {
     fixture.check(true, &["read", "stat"], &paths);
     fixture.check(true, &["mkdir"], &["project/new", "project/sub/.git"]);
     fixture.check(true, &["write", "read"], &["/dev/null", "/dev/tty"]);
+    // `<(command)` in bash.
+    fixture.check(true, &["walk"], &["/dev/fd/63"]);
+    fixture.check(true, &["read", "write"], &["/proc/self/fd/63"]);
 }
 
 #[test]
@@ -293,6 +296,10 @@ fn the_rest_is_read_only() {
     fixture.check(false, CHANGE, &paths);
     fixture.check(true, &["read", "stat"], &paths);
     fixture.check(false, &["net/bind", "mktemp"], &["other/file"]);
+    // Sockets of programs outside. Its own are fine.
+    let sockets = [".cache/ibus/dbus-1", "/var/lib/x/sock", "/run/x"];
+    fixture.check(false, &["net/connect"], &sockets);
+    fixture.check(true, &["net/connect"], &["project/sock", "/tmp/new/sock"]);
 }
 
 #[test]

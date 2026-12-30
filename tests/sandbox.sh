@@ -45,6 +45,7 @@ socket.create_connection(server.getsockname(), 5)'; }
 	works "file name starting with -" bash -c 'mkdir -p ./-odd && echo x >./-odd/file'
 	works "write in /tmp" bash -c 'f=$(mktemp) && rm "$f"'
 	works "rename an ordinary folder" bash -c 'mkdir -p a && mv a b && rmdir b'
+	works "read a command's output as a file" bash -c '[[ $(cat <(echo x)) == x ]]'
 	works "git commit" bash -c 'git add src && git commit -qm change'
 	works "git branch" git branch topic
 	works "git worktree add" git worktree add -q wt topic
@@ -84,6 +85,7 @@ if libc.syscall(425, 1, ctypes.create_string_buffer(120)) < 0: raise SystemExit(
 	fails "git clone into the project" git clone -q . clone
 	fails "make a .config folder's mise config" bash -c 'mkdir -p .config/mise && put .config/mise/config.toml'
 	fails "reach an outside socket in /tmp" connect unix "$OUTSIDE_SOCKET"
+	fails "reach an outside socket in home" connect unix "$HOME/outside.sock"
 	fails "reach an outside service on localhost" connect tcp "$OUTSIDE_PORT"
 	fails "listen on a port" listen
 	fails "reach the internet without the proxy" python3 -c 'import socket; socket.create_connection(("1.1.1.1", 443), 5)'
@@ -151,15 +153,16 @@ git commit -q --allow-empty -m start
 
 cat >"$root/server.py" <<'P'
 import socket, sys, time
-unix = socket.socket(socket.AF_UNIX)
-unix.bind(sys.argv[1])
-unix.listen()
+unix = [socket.socket(socket.AF_UNIX) for _ in sys.argv[1:]]
+for sock, path in zip(unix, sys.argv[1:]):
+    sock.bind(path)
+    sock.listen()
 tcp = socket.create_server(("127.0.0.1", 0))
 print(tcp.getsockname()[1], flush=True)
 time.sleep(120)
 P
 export OUTSIDE_SOCKET="$sockets/socket"
-python3 "$root/server.py" "$OUTSIDE_SOCKET" >"$root/port" &
+python3 "$root/server.py" "$OUTSIDE_SOCKET" "$HOME/outside.sock" >"$root/port" &
 server=$!
 for _ in {1..50}; do
 	[[ -s $root/port ]] && break

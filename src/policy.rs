@@ -29,7 +29,7 @@ const READ: &str = "rpath,lpath,stat";
 const MOVE: &str = "delete,rename,rmdir";
 
 /// Shared folders for temporary files.
-const TEMP: &[&str] = &["/tmp", "/var/tmp", "/dev/shm"];
+pub const TEMP: &[&str] = &["/tmp", "/var/tmp", "/dev/shm"];
 
 /// Whether `path` is in a shared folder for temporary files.
 pub fn is_temporary(path: &Path) -> bool {
@@ -254,6 +254,9 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
         rules.allow(READ, "/proc/***");
     }
     rules.deny(WRITE, "/***");
+    rules.not_in_fnox("sockets of programs outside, such as ibus in ~/.cache");
+    rules.deny("net/connect", "/***");
+    rules.0.push("#".into());
     rules.looser_than_fnox("the machine's own temporary folders, not empty ones");
     for dir in TEMP {
         rules.allow("all-x", &format!("{dir}/***"));
@@ -267,6 +270,8 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
     for device in DEVICES {
         rules.allow("all-x", device);
     }
+    // A link to /proc/self/fd, for `<(command)` in bash.
+    follow(&mut rules, Path::new("/dev/fd"))?;
     for device in &policy.devices {
         rules.allow("all-x", &tree(device)?);
         device_folders(&mut rules, device)?;
@@ -320,7 +325,7 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
     rules.0.push("#".into());
     if let Some(git) = &extras.git {
         rules.looser_than_fnox("the Git folder, also when it is outside the current folder");
-        for dir in [&git.dir, &git.common] {
+        for dir in BTreeSet::from([&git.dir, &git.common]) {
             rules.allow("all-x", &tree(dir)?);
         }
         rules.0.push("#".into());
@@ -419,7 +424,10 @@ pub fn describe(layers: &[Layer]) -> String {
             None => text += "\n# From sydnox:\n",
         }
         for rule in &layer.rules {
-            text += &profiles::visible(rule);
+            // A lone `#` ends what the comment before it is about.
+            if rule != "#" {
+                text += &profiles::visible(rule);
+            }
             text.push('\n');
         }
     }
