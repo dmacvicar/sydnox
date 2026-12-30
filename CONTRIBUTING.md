@@ -13,7 +13,7 @@ cargo clippy --all-targets -- -D warnings
 
 `tests/sandbox.sh` cannot run inside a sandbox, because Syd does not start under Syd.
 
-`mise.toml.example` sets up Rust with [mbx](https://mr-boxington.jdx.dev)'s shared build cache. Copy it to `mise.toml`.
+`mise.toml.example` sets up Rust with [mbx](https://mr-boxington.jdx.dev)'s shared build cache. Copy it to `mise.toml`. With that, `make setup` installs the tools, `make` runs every check above, and `make install` puts sydnox in `~/.local/bin`.
 
 A change to the rules needs a test in `src/policy/tests.rs` and, if it stops an attack, a check in `tests/sandbox.sh`.
 
