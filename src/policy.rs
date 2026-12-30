@@ -359,7 +359,7 @@ pub fn protect(
     for path in store {
         rules.deny(WRITE, &tree(path)?);
     }
-    rules.not_in_fnox("Git hooks and config of every repository, not only the current one");
+    rules.not_in_fnox("Git hooks and config, also of repositories created while the command runs");
     git_rules(&mut rules, policy, extras.git.as_ref())?;
     rules.not_in_fnox("mise config cannot be changed: it runs commands");
     for pattern in MISE_FILES {

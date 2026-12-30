@@ -56,7 +56,7 @@ A folder that holds a protected file cannot be moved or removed\*. Otherwise a c
 
 ## What differs from fnox's own sandbox
 
-sydnox takes the hidden paths and the `sandbox_*` settings from fnox. These rules are its own. `sydnox policy` marks them with `# Not in fnox` or `# Looser than fnox`.
+sydnox takes the hidden paths and the `sandbox_*` settings from fnox. This compares it with fnox 1.58 on Linux. These rules are its own. `sydnox policy` marks them with `# Not in fnox` or `# Looser than fnox`.
 
 **Stricter:**
 
@@ -70,16 +70,16 @@ sydnox takes the hidden paths and the `sandbox_*` settings from fnox. These rule
 | other logins | `~/.config/.wrangler`, `~/.config/github-copilot`, `~/.config/keepassxc`, `~/.cargo/credentials`, `~/.cargo/credentials.toml` |
 
 - `fnox*.toml` is hidden in every folder. fnox hides the ones in use.
-- Git hooks and config are read-only in every repository. fnox protects the ones of the current folder.
+- Git hooks and config are read-only in every repository, also in one created while the command runs. fnox's bwrap sandbox protects those that exist when it starts.
 - mise config and `sydnox.syd-3` are read-only.
 - Folders with something protected in them cannot be moved.
-- `io_uring` is refused.
+- `io_uring` is refused. fnox's Landlock sandbox does that too.
 - A command can only connect to ports on `127.0.0.1` that it listens on itself, and only with `sandbox_allow_loopback`.
 
 **Looser:**
 
 - `/tmp` is the machine's own. fnox's bwrap sandbox gives the command an empty one. sydnox closes the sockets that others have there instead.
-- The Git folder of a linked worktree is writable, so that commits work.
+- Git folders are writable except for hooks and config, so that commits work, also the one of a linked worktree outside the current folder. fnox's bwrap sandbox makes existing ones read-only as a whole, so a command there cannot commit, and cannot change history or refs either.
 - For a file in `sandbox_allow_write`, names that add a suffix are writable too.
 
 To open one of the paths in the table, use `sandbox_allow_read` or a `sydnox.syd-3`. `--no-builtin-profiles` opens all of them, and fnox's list.
