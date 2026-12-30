@@ -17,13 +17,15 @@ pub enum Action {
     Version,
 }
 
-/// What to leave out of the rules.
+/// What to leave out of the rules, and how to print them.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
     /// Ignore what the fnox config says about the sandbox.
     pub no_fnox_config: bool,
     /// Do not hide the usual places for credentials.
     pub no_builtin_profiles: bool,
+    /// Print every rule instead of an overview.
+    pub rules: bool,
 }
 
 /// `fnox [options] proxy run [options] -- command`.
@@ -53,6 +55,9 @@ pub fn parse(args: &[String]) -> Result<Action> {
             if name == "policy" {
                 return Ok(Action::Policy(options, command));
             }
+            if options.rules {
+                bail!("--rules is for `sydnox policy`");
+            }
             if command.is_empty() {
                 bail!("no command given; try `sydnox run -- bash`");
             }
@@ -71,6 +76,7 @@ fn parse_options(args: &[String]) -> Result<Option<(Options, Vec<String>)>> {
         match args.next().map(String::as_str) {
             Some("--no-fnox-config") => options.no_fnox_config = true,
             Some("--no-builtin-profiles") => options.no_builtin_profiles = true,
+            Some("--rules") => options.rules = true,
             Some("-h" | "--help") => return Ok(None),
             Some("--") => break args.as_slice(),
             Some(option) if option.starts_with('-') => {
@@ -166,8 +172,8 @@ Usage:
 
   run      Run COMMAND in the sandbox. It has no network. With `fnox proxy run`,
            fnox runs outside the sandbox, and COMMAND inside can reach its proxy.
-  policy   Print the sandbox rules for the current directory and exit.
-           Give the same command as for `run` if it has fnox options.
+  policy   Print what a command in the current directory could do, and which
+           sydnox.syd-3 files are used. Give the same command as for `run`.
 
 Options:
   --no-fnox-config        Ignore the sandbox_* settings in the fnox config, and do
@@ -175,6 +181,7 @@ Options:
   --no-builtin-profiles   Do not hide the usual places for credentials and history,
                           such as ~/.ssh and ~/.bash_history. Still protected: fnox's own files,
                           /run, Git hooks and config, and mise config.
+  --rules                 For `policy`: print every Syd rule, in order.
 
 Rules, where the last one that matches wins:
   1. sydnox's own, with the sandbox_* settings from [proxy] in the fnox config
@@ -212,6 +219,13 @@ mod tests {
         assert_eq!(parse(&args("policy")).unwrap(), expected);
         assert!(parse(&args("run")).is_err());
         assert!(parse(&args("run --")).is_err());
+        let options = Options {
+            rules: true,
+            ..Options::default()
+        };
+        let expected = Action::Policy(options, args("pi"));
+        assert_eq!(parse(&args("policy --rules -- pi")).unwrap(), expected);
+        assert!(parse(&args("run --rules -- pi")).is_err());
     }
 
     #[test]
@@ -220,6 +234,7 @@ mod tests {
         let options = Options {
             no_fnox_config: true,
             no_builtin_profiles: true,
+            rules: false,
         };
         let expected = Action::Run(options, args("pi --no-fnox-config"));
         assert_eq!(parse(&args(line)).unwrap(), expected);

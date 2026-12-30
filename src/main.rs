@@ -19,6 +19,7 @@ mod cli;
 mod git;
 mod launch;
 mod outside;
+mod overview;
 mod policy;
 mod profiles;
 mod run;
@@ -57,7 +58,7 @@ fn start(args: Vec<OsString>) -> Result<()> {
         Action::Run(options, command) => match run::run(&options, &command)? {},
         Action::Policy(options, command) => {
             let fnox = cli::fnox_run(&command)?;
-            policy::describe(&run::layers(&options, fnox.as_ref())?)
+            run::describe(&options, fnox.as_ref())?
         }
         Action::Help => cli::HELP.to_string(),
         Action::Version => format!("sydnox {}\n", env!("CARGO_PKG_VERSION")),

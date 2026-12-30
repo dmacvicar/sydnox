@@ -5,6 +5,7 @@
 
 use crate::cli::{self, FnoxRun, Options};
 use crate::launch::{self, Plan};
+use crate::overview::Overview;
 use crate::policy::{self, Extras};
 use crate::profiles::{Layer, Store};
 use crate::{git, outside};
@@ -25,7 +26,7 @@ use std::{env, fs};
 pub fn run(options: &Options, command: &[String]) -> Result<Infallible> {
     let fnox = cli::fnox_run(command)?;
     let plan = Plan {
-        layers: layers(options, fnox.as_ref())?,
+        layers: prepare(options, fnox.as_ref())?.layers,
         proxy: fnox.is_some(),
     };
     // Quiet otherwise: the command may draw on the whole terminal.
@@ -65,8 +66,31 @@ pub fn run(options: &Options, command: &[String]) -> Result<Infallible> {
     Err(anyhow!(error)).with_context(|| format!("cannot start {program}; is it installed?"))
 }
 
-/// All rules for the current directory, in order.
-pub fn layers(options: &Options, fnox: Option<&FnoxRun>) -> Result<Vec<Layer>> {
+/// What `sydnox policy` prints.
+pub fn describe(options: &Options, fnox: Option<&FnoxRun>) -> Result<String> {
+    let sandbox = prepare(options, fnox)?;
+    if options.rules {
+        return Ok(policy::describe(&sandbox.layers));
+    }
+    let overview = Overview {
+        policy: &sandbox.policy,
+        layers: &sandbox.layers,
+        home: &sandbox.home,
+        proxy: fnox.is_some(),
+        builtin: !options.no_builtin_profiles,
+    };
+    Ok(overview.text())
+}
+
+/// The sandbox for the current directory.
+struct Sandbox {
+    policy: SandboxPolicy,
+    home: PathBuf,
+    /// All rules, in order.
+    layers: Vec<Layer>,
+}
+
+fn prepare(options: &Options, fnox: Option<&FnoxRun>) -> Result<Sandbox> {
     // fnox parses its own options, so that profiles and config files are
     // chosen exactly as it chooses them.
     let given = fnox.map(|fnox| fnox.options.as_slice()).unwrap_or_default();
@@ -118,7 +142,11 @@ pub fn layers(options: &Options, fnox: Option<&FnoxRun>) -> Result<Vec<Layer>> {
     let mut layers = vec![own(policy::build(&policy, &extras)?)];
     layers.extend(user);
     layers.push(own(last));
-    Ok(layers)
+    Ok(Sandbox {
+        policy,
+        home,
+        layers,
+    })
 }
 
 /// The fnox config. Without the proxy it is fine to have none.
