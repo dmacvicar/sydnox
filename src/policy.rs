@@ -269,11 +269,11 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
     }
     for device in &policy.devices {
         rules.allow("all-x", &tree(device)?);
-        parents(&mut rules, device)?;
+        device_folders(&mut rules, device)?;
     }
     for (link, _) in &policy.device_links {
         rules.allow(READ, text(link)?);
-        parents(&mut rules, link)?;
+        device_folders(&mut rules, link)?;
     }
     for object in OBJECTS {
         rules.allow("all-x", object);
@@ -507,6 +507,18 @@ fn network(rules: &mut Rules, policy: &SandboxPolicy) {
 fn parents(rules: &mut Rules, path: &Path) -> Result<()> {
     for parent in path.ancestors().skip(1) {
         rules.allow("walk,stat,chdir", text(parent)?);
+    }
+    Ok(())
+}
+
+/// Like [`parents`], and lets a program list the folders in /dev that lead to
+/// `device`: some look for a GPU that way. Closed devices are left out.
+fn device_folders(rules: &mut Rules, device: &Path) -> Result<()> {
+    parents(rules, device)?;
+    let dev = Path::new("/dev");
+    let folders = device.ancestors().skip(1);
+    for folder in folders.filter(|path| *path != dev && path.starts_with(dev)) {
+        rules.allow(READ, text(folder)?);
     }
     Ok(())
 }

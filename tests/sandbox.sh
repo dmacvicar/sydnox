@@ -192,6 +192,23 @@ except OSError:
 else:
     raise SystemExit("sandbox_allow_loopback opens outside services")' || fail "sandbox_allow_loopback"
 
+# A single device, in a folder that is closed otherwise.
+device=$(find /dev/dri /dev/snd /dev/input -type c -readable -writable -print -quit 2>/dev/null || true)
+if [[ -z $device ]]; then
+	echo "skip  sandbox_allow_devices: no device to try it with"
+else
+	sed -i "s|^\\[proxy\\]\$|&\\nsandbox_allow_devices = [\"$device\"]|" fnox.toml
+	# shellcheck disable=SC2016 # for the bash inside
+	if "$sydnox" run -- fnox proxy run -- bash -c '
+		ls /dev | grep -qx "$(basename "$(dirname "$1")")" || exit 1
+		[[ $(ls "$(dirname "$1")") == "$(basename "$1")" ]] || exit 2
+		exec 3<>"$1"' bash "$device"; then
+		echo "ok    sandbox_allow_devices opens $device and nothing next to it"
+	else
+		fail "sandbox_allow_devices with $device"
+	fi
+fi
+
 # In a terminal, as a person would use it: programs can open it by name, and
 # get what is typed.
 python3 - "$sydnox" <<'P' || fail "use the terminal"

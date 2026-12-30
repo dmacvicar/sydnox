@@ -563,6 +563,25 @@ fn devices_and_foreign_sockets_are_closed() {
 }
 
 #[test]
+fn an_allowed_device_can_be_found_and_used() {
+    let mut fixture = Fixture::plain();
+    // Not through the settings: fnox skips devices this machine does not have.
+    fixture.policy.devices = vec!["/dev/dri/renderD128".into()];
+    fixture.use_files(&[]);
+    fixture.check(
+        true,
+        &["read", "write", "stat", "list"],
+        &["/dev/dri/renderD128"],
+    );
+    // Programs look for a GPU by listing the folder.
+    fixture.check(true, &["list", "stat", "readdir", "read"], &["/dev/dri"]);
+    fixture.check(false, &["write", "create", "delete"], &["/dev/dri"]);
+    // The others stay closed, and are not in the list.
+    let others = ["/dev/dri/card0", "/dev/dri/by-path", "/dev/kvm"];
+    fixture.check(false, &["read", "write", "stat", "list"], &others);
+}
+
+#[test]
 fn network_is_closed_unless_opened() {
     let network = |rules: &[String]| -> Vec<String> {
         let opens = |rule: &&String| rule.starts_with("allow/") && rule.contains('!');
