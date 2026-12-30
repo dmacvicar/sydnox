@@ -27,7 +27,7 @@ Protections marked with \* hold whatever your `sydnox.syd-3` files say. Those fi
   - `sydnox.syd-3`, and all of `~/.config/sydnox`
 
   The folders around them cannot be moved\*. Otherwise a command could move `.git` away, edit it there, and move it back.
-- **Network.** Only the fnox proxy, and what `sandbox_allow_loopback` and `sandbox_allow_loopback_ports` open. Without `fnox proxy run`, not the proxy either.
+- **Network.** Only the fnox proxy, and what `sandbox_allow_loopback` and `sandbox_allow_loopback_ports` open. With `sydnox run`, not the proxy either.
 - **Programs outside.** Sockets are closed, except in folders the command can write. In the temporary folders, those that exist at the start are closed, and the usual places for X11, tmux and ssh-agent. So are other terminals.
 
 ## Known gaps

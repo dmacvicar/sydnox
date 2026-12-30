@@ -175,7 +175,7 @@ export SSH_AUTH_SOCK=/nonexistent GPG_AGENT_INFO=x DOCKER_HOST=x
 
 cp "$self" "$root/inside.sh"
 code=0
-"$sydnox" run -- fnox proxy run -- bash "$root/inside.sh" --inside || code=$?
+"$sydnox" proxy run -- bash "$root/inside.sh" --inside || code=$?
 failed=
 fail() {
 	echo "FAIL  $1" >&2
@@ -185,7 +185,7 @@ if [[ $code != 42 ]]; then fail "work and attacks behind fnox (exit code $code)"
 
 # A dev server, when the setting allows it, still cannot reach other services.
 sed -i 's/^\[proxy\]$/&\nsandbox_allow_loopback = true/' fnox.toml
-"$sydnox" run -- fnox proxy run -- python3 -c 'import os, socket
+"$sydnox" proxy run -- python3 -c 'import os, socket
 server = socket.create_server(("127.0.0.1", 0))
 socket.create_connection(server.getsockname(), 5)
 try:
@@ -202,7 +202,7 @@ if [[ -z $device ]]; then
 else
 	sed -i "s|^\\[proxy\\]\$|&\\nsandbox_allow_devices = [\"$device\"]|" fnox.toml
 	# shellcheck disable=SC2016 # for the bash inside
-	if "$sydnox" run -- fnox proxy run -- bash -c '
+	if "$sydnox" proxy run -- bash -c '
 		ls /dev | grep -qx "$(basename "$(dirname "$1")")" || exit 1
 		[[ $(ls "$(dirname "$1")") == "$(basename "$1")" ]] || exit 2
 		exec 3<>"$1"' bash "$device"; then
@@ -219,7 +219,7 @@ echo x >"$HOME/unlisted"
 sed -i 's|^\[proxy\]$|&\nsandbox_readable = ["~/project"]|' fnox.toml
 code=0
 # shellcheck disable=SC2016 # for the shell inside
-"$sydnox" run -- fnox proxy run -- /bin/sh -c '
+"$sydnox" proxy run -- /bin/sh -c '
 	/bin/ls /bin/sh >/dev/null || exit 1
 	if cat "$HOME/unlisted" 2>/dev/null; then exit 2; fi
 	realpath -e "$HOME/project" >/dev/null || exit 3
@@ -239,10 +239,10 @@ read_line = """import os, sys
 with open(os.ttyname(0), "r+b", buffering=0) as terminal:
     terminal.write(b"ready\\n")
     print("got", terminal.readline().decode().strip(), flush=True)"""
-for name, prefix in ("without fnox", []), ("with fnox", ["fnox", "proxy", "run", "--"]):
+for name, prefix in ("without fnox", ["run"]), ("with fnox", ["proxy", "run"]):
     pid, terminal = pty.fork()
     if pid == 0:
-        os.execv(sys.argv[1], [sys.argv[1], "run", "--", *prefix, "python3", "-c", read_line])
+        os.execv(sys.argv[1], [sys.argv[1], *prefix, "--", "python3", "-c", read_line])
     output, typed, end = b"", False, time.time() + 20
     while b"got hello" not in output and time.time() < end:
         if not select.select([terminal], [], [], 1)[0]:

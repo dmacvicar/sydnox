@@ -2,11 +2,6 @@
 
 sydnox is a Linux sandbox for commands that run behind the [fnox](https://github.com/jdx/fnox) credential proxy, such as coding agents. It is an alternative to fnox's built-in sandboxes. It reads the same `sandbox_*` settings and enforces them with [Syd](https://sydbox.exherbolinux.org/).
 
-```sh
-fnox proxy run --sandbox -- claude         # fnox's own sandbox
-sydnox run -- fnox proxy run -- claude     # the same config, in sydnox
-```
-
 It adds two things:
 
 - **Rules per folder.** A `sydnox.syd-3` file changes the sandbox for one project and leaves your fnox config alone. Files add up from `/` down to the current folder.
@@ -15,11 +10,40 @@ It adds two things:
 > [!WARNING]
 > sydnox is experimental and has not been audited. It is not part of the fnox or Syd projects.
 
+## Quick setup
+
+With [mise](https://mise.jdx.dev), and fnox already set up:
+
+```sh
+mise use -g github:dmacvicar/sydnox
+```
+
+Add an alias for each agent, in the folder that holds your projects:
+
+```toml
+# ~/src/mise.toml
+[shell_alias]
+claude = "sydnox proxy run -- claude"
+codex = "sydnox proxy run -- codex"
+```
+
+Run `mise trust` there. From then on, `claude` in any project below `~/src` runs in the sandbox. To see what it can do there, run `sydnox policy`.
+
+You do not need to change `fnox.toml`. Its `sandbox_*` settings apply in sydnox too, and `sandbox = true` can stay: sydnox turns fnox's own sandbox off for the run.
+
+### Other ways to install
+
+sydnox needs x86-64 Linux 5.19 or later. From source, it also needs Rust 1.95 or later and libseccomp's development files (`libseccomp-dev` on Debian and Ubuntu, `libseccomp` on Arch):
+
+```sh
+cargo install --locked --git https://github.com/dmacvicar/sydnox
+```
+
 ## Rules for one project
 
-Say your agents share a proxy config in `~/src/fnox.toml`, and one project needs libvirt.
+An example I need myself: my agents share one proxy config, in `~/src/fnox.toml`, and one project needs libvirt.
 
-With fnox alone, the project needs its own `[proxy]` section. fnox does not merge these sections: the nearest one replaces the others, on purpose, so that a combination cannot allow more than you meant. The project therefore has to repeat every setting and every proxy rule, and be kept up to date with the original:
+With fnox's own sandbox, that project needs its own `[proxy]` section. fnox does not merge these sections: the nearest one replaces the others, on purpose, so that a combination cannot allow more than you meant. The project therefore has to repeat every setting and every proxy rule, and be kept up to date with the original:
 
 ```toml
 # ~/src/infra/fnox.toml
@@ -34,15 +58,14 @@ domain = "api.github.com"
 # ... and every other rule
 ```
 
-That works with the bwrap sandbox. The Landlock one refuses all local sockets. With sydnox, the project says only what is different:
+That works with the bwrap sandbox. The Landlock one refuses all local sockets.
+
+With sydnox, the project has no `fnox.toml`, and one extra file with only what is different:
 
 ```
 # ~/src/infra/sydnox.syd-3
 allow/walk,stat,net/connect+/run/libvirt/***
 ```
-
-> [!CAUTION]
-> Access to the system libvirt socket is close to root. A command can ask libvirt for a virtual machine with your disk attached.
 
 Some rules have no equivalent in fnox's settings:
 
@@ -72,32 +95,21 @@ On Linux, with fnox 1.58:
 | Needs user namespaces              | yes                                      | no                   | no                                                |
 | Linux                              | any with user namespaces                 | 6.12 or later        | 5.19 or later                                     |
 
+sydnox works on older kernels than fnox's Landlock sandbox because Syd does not use Landlock for these rules. It checks each system call itself, through seccomp, and that needs Linux 5.19. Where the kernel has Landlock, Syd uses it as an extra, for example to keep the command from sending signals to other programs.
+
 Use fnox's bwrap sandbox if you want a private `/tmp`, or if a command should not be able to change your repository's history. sydnox lets it commit, so it can also rewrite or delete local branches. sydnox does not run on macOS; fnox's sandbox does.
 
 ### Switching
 
-Keep what applies everywhere in `fnox.toml`, and only the exceptions in `sydnox.syd-3`. You can then go back to fnox's sandbox by changing the command. fnox ignores `sydnox.syd-3`, so its rules stop applying, including any that hide files such as `.env`. Commits stop working too, as in the table above.
-
-## Install
-
-Needs x86-64 Linux 5.19 or later, and `fnox` in `PATH` to use the proxy. With [mise](https://mise.jdx.dev):
-
-```sh
-mise use -g github:dmacvicar/sydnox
-```
-
-From source, with Rust 1.95 or later and libseccomp's development files (`libseccomp-dev` on Debian and Ubuntu, `libseccomp` on Arch):
-
-```sh
-cargo install --locked --git https://github.com/dmacvicar/sydnox
-```
+Keep what applies everywhere in `fnox.toml`, and only the exceptions in `sydnox.syd-3`. You can then go back to fnox's sandbox with `fnox proxy run --sandbox -- claude`. fnox ignores `sydnox.syd-3`, so its rules stop applying, including any that hide files such as `.env`. Commits stop working too, as in the table above.
 
 ## Use
 
 ```sh
-sydnox run [OPTIONS] -- COMMAND        # run it in the sandbox
-sydnox policy [OPTIONS] [-- COMMAND]   # print what it could do
-sydnox policy --rules [-- COMMAND]     # print every Syd rule
+sydnox proxy run -- claude     # behind the fnox proxy
+sydnox run -- make test        # without fnox, and without network
+sydnox policy                  # print what a command here could do
+sydnox policy --rules          # print every Syd rule
 ```
 
 | Option                  | What it leaves out                                                                                                          |
@@ -105,17 +117,31 @@ sydnox policy --rules [-- COMMAND]     # print every Syd rule
 | `--no-fnox-config`      | The `sandbox_*` settings in the fnox config, and hiding the key files it names. fnox itself still reads its config.           |
 | `--no-builtin-profiles` | Hiding the usual places for credentials and history, such as `~/.ssh`, `~/.docker` and `~/.bash_history`. Everything else stays protected, fnox's own files too. |
 
-**With fnox**, write the fnox command after `sydnox run --`. sydnox recognises `fnox proxy run`, starts fnox outside the sandbox, and sandboxes only the command behind it. It follows `FNOX_PROFILE` and fnox's options, such as `-P work`. Other fnox commands run inside and fail: `sydnox run -- fnox get TOKEN` cannot read the fnox config.
+fnox's global options work too, as in `sydnox -P work proxy run -- claude`. For everything else, such as `get`, `set` or `proxy rules`, use `fnox` itself.
 
-**Without fnox**, as in `sydnox run -- make test`, there is no network. Nothing removes secrets from the environment, so the command sees your shell's variables. If there is a fnox config, its `sandbox_*` settings still apply.
+With `sydnox run`, nothing removes secrets from the environment, so the command sees your shell's variables. If there is a fnox config, its `sandbox_*` settings still apply.
 
-With mise, aliases make this the default for a folder:
+## How it works with fnox
 
-```toml
-# ~/src/mise.toml
-[shell_alias]
-claude = "sydnox run -- fnox proxy run -- claude"
+fnox needs your secrets and the network, so it has to run outside the sandbox. The agent has to run inside. A sandbox covers a process and everything it starts, so it must begin after fnox and before the agent. sydnox therefore runs twice:
+
 ```
+you type:   sydnox proxy run -- claude
+it runs:    fnox proxy run --no-sandbox -- sydnox __launch claude
+```
+
+The first sydnox works out the rules and is replaced by your installed fnox. fnox starts the second one, which turns on the sandbox and starts the agent. What the agent is makes no difference.
+
+The alternatives were worse:
+
+- **`fnox proxy run --no-sandbox -- sydnox run -- claude`** needs no `proxy run` in sydnox. But by then sydnox cannot see fnox's options, and fnox has removed `FNOX_AGE_KEY_FILE` from the environment. sydnox would not know every key file, and could leave one readable without saying so.
+- **fnox built into sydnox** still needs two processes. It would also put your secrets in sydnox's memory, and tie fnox's security fixes to sydnox releases.
+- **All of fnox's commands in sydnox** would include `fnox run`, another name for `fnox exec`. It gives a command your real secrets, without a sandbox.
+
+What this costs:
+
+- sydnox has its own list of the fnox options that take a value. A new one in fnox has to be added there.
+- sydnox reads the config with the fnox library it was built with, and your installed fnox runs the proxy. If their versions differ, they may read it differently.
 
 ## Settings
 
@@ -129,10 +155,10 @@ The last rule that matches wins, in this order:
 `sydnox policy` shows the result for the current folder:
 
 ```
-$ sydnox policy -- fnox proxy run -- claude
+$ sydnox policy
 Write      ~/src/infra, ~/.cache, ~/.npm, /tmp, /var/tmp, /dev/shm
 Read       everything that is not hidden
-Connect    the fnox proxy
+Connect    the fnox proxy (only with `sydnox proxy run`)
 Hidden     ~/.ssh, ~/.aws, ~/.bash_history, ~/.mozilla, /run, other devices
 
 Your rules. They can change all of the above, and the last one wins:
@@ -185,7 +211,7 @@ allow/all-x+${SYDNOX_DIR}/images/***
 - Creating or changing `mise.toml`, `fnox.toml` or `sydnox.syd-3`, also by unpacking an archive or checking out a branch.
 - Programs with their own sandbox, such as Chromium, unless you turn theirs off.
 - X11, Wayland, tmux, D-Bus and Docker, and so `wl-copy` and `xclip`. To copy text, hold Shift and select it with the mouse.
-- Any network access without `fnox proxy run`.
+- Any network access with `sydnox run`.
 
 [docs/security.md](docs/security.md) lists what is protected, the known gaps, and every difference from fnox's sandbox.
 

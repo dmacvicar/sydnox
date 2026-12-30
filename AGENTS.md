@@ -1,8 +1,8 @@
 # sydnox
 
-Runs commands in a Syd sandbox, with or without `fnox proxy run`. See `README.md`, `docs/security.md` and `CONTRIBUTING.md`.
+Runs commands in a Syd sandbox, with (`sydnox proxy run`) or without (`sydnox run`) the fnox proxy. See `README.md`, `docs/security.md` and `CONTRIBUTING.md`.
 
-- `src/cli.rs`: the command line, and what counts as `fnox proxy run`. `src/run.rs`: outside the sandbox. `src/launch.rs`: becomes Syd.
+- `src/cli.rs`: the command line. Only `proxy run` is taken over from fnox: passing on `run` or `exec` would start commands unsandboxed. `src/run.rs`: outside the sandbox. `src/launch.rs`: becomes Syd.
 - `src/policy.rs`: the rules. `src/profiles.rs`: the user's `sydnox.syd-3` files. The last matching rule wins, so order matters: `build`, then the user's files, then `protect`.
 - `src/overview.rs`: what `sydnox policy` prints. It must say the same as the rules, so change both.
 - Only what a command could escape with belongs in `protect`. The user can open everything else.

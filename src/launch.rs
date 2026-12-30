@@ -68,8 +68,9 @@ pub fn launch(command: Vec<OsString>) -> Result<()> {
     // change this program through /proc. Starts over from the top.
     syd::seal::ensure_sealed().context("cannot re-execute from a sealed copy")?;
 
-    let plan = env::var(PLAN_ENV)
-        .with_context(|| format!("{SUBCOMMAND} is internal; use `sydnox run`"))?;
+    let plan = env::var(PLAN_ENV).with_context(|| {
+        format!("{SUBCOMMAND} is internal; use `sydnox run` or `sydnox proxy run`")
+    })?;
     let mut plan: Plan = serde_json::from_str(&plan).context("cannot read the rules")?;
     if plan.proxy {
         plan.layers.push(Layer {

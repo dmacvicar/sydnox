@@ -20,8 +20,6 @@ pub struct Overview<'a> {
     pub policy: &'a SandboxPolicy,
     pub layers: &'a [Layer],
     pub home: &'a Path,
-    /// Whether the command runs behind the fnox proxy.
-    pub proxy: bool,
     /// Whether [`HIDDEN`] is hidden.
     pub builtin: bool,
 }
@@ -40,17 +38,11 @@ impl Overview<'_> {
             None => section(&mut out, "Read", &["everything that is not hidden".into()]),
         }
 
-        let mut connect = Vec::new();
-        if self.proxy {
-            connect.push("the fnox proxy".to_string());
-        }
+        let mut connect = vec!["the fnox proxy (only with `sydnox proxy run`)".to_string()];
         let ports = policy.loopback_ports.iter();
         connect.extend(ports.map(|port| format!("127.0.0.1:{port}")));
         if policy.loopback {
             connect.push("ports it listens on itself".into());
-        }
-        if connect.is_empty() {
-            connect.push("nothing".into());
         }
         section(&mut out, "Connect", &connect);
 
@@ -146,7 +138,7 @@ mod tests {
     use fnox::config::ProxyConfig;
     use fnox::sandbox::PolicyInputs;
 
-    fn overview(config: &ProxyConfig, layers: &[Layer], proxy: bool) -> String {
+    fn overview(config: &ProxyConfig, layers: &[Layer]) -> String {
         let guard = tempfile::tempdir().unwrap();
         let home = &std::fs::canonicalize(guard.path()).unwrap();
         for dir in ["project", ".ssh", ".docker"] {
@@ -167,7 +159,6 @@ mod tests {
             policy: &policy,
             layers,
             home,
-            proxy,
             builtin: true,
         }
         .text()
@@ -175,9 +166,12 @@ mod tests {
 
     #[test]
     fn says_what_the_command_can_do() {
-        let text = overview(&ProxyConfig::default(), &[], false);
+        let text = overview(&ProxyConfig::default(), &[]);
         assert!(text.contains("Write      ~/project, /tmp,"), "{text}");
-        assert!(text.contains("Connect    nothing\n"), "{text}");
+        assert!(
+            text.contains("Connect    the fnox proxy (only with `sydnox proxy run`)\n"),
+            "{text}"
+        );
         assert!(text.contains("~/.ssh"), "{text}");
         assert!(text.contains("~/.docker"), "{text}");
         // Not there.
@@ -189,8 +183,8 @@ mod tests {
             sandbox_allow_loopback_ports: vec![5432],
             ..ProxyConfig::default()
         };
-        let text = overview(&config, &[], true);
-        let expected = "Connect    the fnox proxy, 127.0.0.1:5432\n";
+        let text = overview(&config, &[]);
+        let expected = "Connect    the fnox proxy (only with `sydnox proxy run`), 127.0.0.1:5432\n";
         assert!(text.contains(expected), "{text}");
     }
 
@@ -205,7 +199,7 @@ mod tests {
             file: Some("/work/sydnox.syd-3".into()),
             rules,
         };
-        let text = overview(&ProxyConfig::default(), &[layer], false);
+        let text = overview(&ProxyConfig::default(), &[layer]);
         let expected = "\n  /work/sydnox.syd-3\n    allow/net/connect+/run/a/sock\n    \
                         deny/read+/b\\u{1b}[2K\n";
         assert!(text.contains(expected), "{text}");

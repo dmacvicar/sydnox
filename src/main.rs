@@ -3,14 +3,14 @@
 
 //! Runs commands in a Syd sandbox, with or without the fnox credential proxy.
 //!
-//! `sydnox run -- fnox proxy run -- claude` starts three things, each from the
+//! `sydnox proxy run -- claude` starts three things, each from the
 //! one before:
 //!
 //! 1. sydnox reads the fnox config and builds the sandbox rules (`run`).
 //! 2. `fnox proxy run --no-sandbox` starts the proxy, outside the sandbox.
 //! 3. sydnox again, which becomes Syd and runs the command (`launch`).
 //!
-//! Without fnox, the second step is left out.
+//! With `sydnox run`, the second step is left out.
 
 #[cfg(not(target_os = "linux"))]
 compile_error!("sydnox needs Linux: Syd is built on seccomp and Landlock");
@@ -55,11 +55,9 @@ fn start(args: Vec<OsString>) -> Result<()> {
         .collect::<Option<Vec<_>>>()
         .context("arguments must be valid UTF-8")?;
     let output = match cli::parse(&args)? {
-        Action::Run(options, command) => match run::run(&options, &command)? {},
-        Action::Policy(options, command) => {
-            let fnox = cli::fnox_run(&command)?;
-            run::describe(&options, fnox.as_ref())?
-        }
+        Action::Run(options, command) => match run::run(&options, &command, false)? {},
+        Action::ProxyRun(options, command) => match run::run(&options, &command, true)? {},
+        Action::Policy(options) => run::describe(&options)?,
         Action::Help => cli::HELP.to_string(),
         Action::Version => format!("sydnox {}\n", env!("CARGO_PKG_VERSION")),
     };

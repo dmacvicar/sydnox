@@ -3,7 +3,7 @@
 
 //! Runs outside the sandbox: builds the rules, and starts fnox if asked to.
 
-use crate::cli::{self, FnoxRun, Options};
+use crate::cli::Options;
 use crate::launch::{self, Plan};
 use crate::overview::Overview;
 use crate::policy::{self, Extras};
@@ -22,12 +22,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-/// Starts `command` in the sandbox, or what `fnox proxy run` would start.
-pub fn run(options: &Options, command: &[String]) -> Result<Infallible> {
-    let fnox = cli::fnox_run(command)?;
+/// Starts `command` in the sandbox. With `proxy`, `fnox proxy run` starts it.
+pub fn run(options: &Options, command: &[String], proxy: bool) -> Result<Infallible> {
     let plan = Plan {
-        layers: prepare(options, fnox.as_ref())?.layers,
-        proxy: fnox.is_some(),
+        layers: prepare(options, proxy)?.layers,
+        proxy,
     };
     // Quiet otherwise: the command may draw on the whole terminal.
     if env::var("SYDNOX_LOG").is_ok_and(|level| level != "error") {
@@ -37,24 +36,22 @@ pub fn run(options: &Options, command: &[String]) -> Result<Infallible> {
     }
 
     let sydnox = env::current_exe().context("cannot find sydnox's own path")?;
-    let (mut start, command) = match &fnox {
+    let mut start = if proxy {
         // The environment goes along, with settings such as FNOX_PROFILE.
-        Some(fnox) => {
-            let mut start = Command::new(&fnox.program);
-            start
-                .args(&fnox.options)
-                .args(["proxy", "run", "--no-sandbox", "--"])
-                .arg(sydnox);
-            if env::var_os("RUST_LOG").is_none() {
-                // fnox warns that it is not sandboxing the command. sydnox is.
-                start.env(
-                    "RUST_LOG",
-                    "fnox=info,fnox::commands::proxy=error,fnox_core=info",
-                );
-            }
-            (start, fnox.command.as_slice())
+        let mut fnox = Command::new("fnox");
+        fnox.args(&options.fnox)
+            .args(["proxy", "run", "--no-sandbox", "--"])
+            .arg(sydnox);
+        if env::var_os("RUST_LOG").is_none() {
+            // fnox warns that it is not sandboxing the command. sydnox is.
+            fnox.env(
+                "RUST_LOG",
+                "fnox=info,fnox::commands::proxy=error,fnox_core=info",
+            );
         }
-        None => (Command::new(sydnox), command),
+        fnox
+    } else {
+        Command::new(sydnox)
     };
     start
         .arg(launch::SUBCOMMAND)
@@ -67,8 +64,8 @@ pub fn run(options: &Options, command: &[String]) -> Result<Infallible> {
 }
 
 /// What `sydnox policy` prints.
-pub fn describe(options: &Options, fnox: Option<&FnoxRun>) -> Result<String> {
-    let sandbox = prepare(options, fnox)?;
+pub fn describe(options: &Options) -> Result<String> {
+    let sandbox = prepare(options, false)?;
     if options.rules {
         return Ok(policy::describe(&sandbox.layers));
     }
@@ -76,7 +73,6 @@ pub fn describe(options: &Options, fnox: Option<&FnoxRun>) -> Result<String> {
         policy: &sandbox.policy,
         layers: &sandbox.layers,
         home: &sandbox.home,
-        proxy: fnox.is_some(),
         builtin: !options.no_builtin_profiles,
     };
     Ok(overview.text())
@@ -90,24 +86,27 @@ struct Sandbox {
     layers: Vec<Layer>,
 }
 
-fn prepare(options: &Options, fnox: Option<&FnoxRun>) -> Result<Sandbox> {
+/// `proxy` is whether fnox will run too, and so needs a config.
+fn prepare(options: &Options, proxy: bool) -> Result<Sandbox> {
     // fnox parses its own options, so that profiles and config files are
     // chosen exactly as it chooses them.
-    let given = fnox.map(|fnox| fnox.options.as_slice()).unwrap_or_default();
-    let argv: Vec<&OsStr> = given
+    let argv: Vec<&OsStr> = options
+        .fnox
         .iter()
         .map(String::as_str)
         .chain(["proxy", "rules"])
         .map(OsStr::new)
         .collect();
-    let (cli, layer) = Cli::parse_from_with_settings(&argv)
-        .map_err(|error| anyhow!("fnox does not accept these options: {error:?}"))?;
+    let (cli, layer) = Cli::parse_from_with_settings(&argv).map_err(|_| {
+        let given = options.fnox.join(" ");
+        anyhow!("neither sydnox nor fnox accepts `{given}`; see `sydnox --help`")
+    })?;
     Settings::set_cli_layer(layer);
 
     let config = if options.no_fnox_config {
         Config::new()
     } else {
-        load_config(&cli, fnox.is_some())?
+        load_config(&cli, proxy)?
     };
     let proxy = config.proxy.clone().unwrap_or_default();
     let build = |proxy: &ProxyConfig| {
@@ -155,7 +154,8 @@ fn load_config(cli: &Cli, needed: bool) -> Result<Config> {
         Err(FnoxError::ConfigNotFound { .. }) if !needed => return Ok(Config::new()),
         config => config.context("cannot load the fnox config")?,
     };
-    if needed {
+    // Also without the proxy: a mistyped `-P` must not go unnoticed.
+    if needed || !cli.profile.is_empty() {
         config.validate_profiles(&Config::get_profiles(&cli.profile), None)?;
     }
     Ok(config)
