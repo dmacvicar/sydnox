@@ -248,7 +248,7 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
             parents(&mut rules, path)?;
         }
         for (link, _) in &policy.links {
-            rules.allow(READ, text(link)?);
+            follow(&mut rules, link)?;
             parents(&mut rules, link)?;
         }
         rules.allow(READ, "/proc/***");
@@ -272,7 +272,7 @@ pub fn build(policy: &SandboxPolicy, extras: &Extras) -> Result<Vec<String>> {
         device_folders(&mut rules, device)?;
     }
     for (link, _) in &policy.device_links {
-        rules.allow(READ, text(link)?);
+        follow(&mut rules, link)?;
         device_folders(&mut rules, link)?;
     }
     for object in OBJECTS {
@@ -504,10 +504,21 @@ fn network(rules: &mut Rules, policy: &SandboxPolicy) {
 }
 
 /// Lets a program walk down to `path` through folders that are closed.
+/// realpath(3) asks of each folder whether it is a link, and fails if it may
+/// not. cargo and mise do not work without it.
 fn parents(rules: &mut Rules, path: &Path) -> Result<()> {
     for parent in path.ancestors().skip(1) {
-        rules.allow("walk,stat,chdir", text(parent)?);
+        rules.allow("walk,stat,chdir,readlink", text(parent)?);
     }
+    Ok(())
+}
+
+/// Lets a program use `link`. Syd checks a path as it is written before it
+/// follows links, so `/bin/sh` needs a rule even if `/bin` is a link to
+/// `/usr/bin`. What the path leads to is checked by its own rules.
+fn follow(rules: &mut Rules, link: &Path) -> Result<()> {
+    rules.allow(READ, text(link)?);
+    rules.allow("walk", &tree(link)?);
     Ok(())
 }
 

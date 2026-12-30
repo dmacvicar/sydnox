@@ -209,6 +209,25 @@ else
 	fi
 fi
 
+# With only some paths readable, system programs work by their usual names,
+# also where /bin is a link.
+cp fnox.toml "$root/config.bak"
+echo x >"$HOME/unlisted"
+sed -i 's|^\[proxy\]$|&\nsandbox_readable = ["~/project"]|' fnox.toml
+code=0
+# shellcheck disable=SC2016 # for the shell inside
+"$sydnox" run -- fnox proxy run -- /bin/sh -c '
+	/bin/ls /bin/sh >/dev/null || exit 1
+	if cat "$HOME/unlisted" 2>/dev/null; then exit 2; fi
+	realpath -e "$HOME/project" >/dev/null || exit 3
+	exit 42' || code=$?
+cp "$root/config.bak" fnox.toml
+if [[ $code != 42 ]]; then
+	fail "sandbox_readable (exit code $code)"
+else
+	echo "ok    sandbox_readable: /bin/sh works, other files are closed"
+fi
+
 # In a terminal, as a person would use it: programs can open it by name, and
 # get what is typed.
 python3 - "$sydnox" <<'P' || fail "use the terminal"

@@ -534,8 +534,24 @@ fn sandbox_readable_hides_the_rest() {
     );
     fixture.check(true, CHANGE, &["project/src/main.rs"]);
     fixture.check(false, CHANGE, &["/usr/bin/env"]);
-    fixture.check(true, &["stat", "walk"], &["", "/"]);
+    fixture.check(true, &["stat", "walk", "readlink"], &["", "/"]);
+    fixture.check(false, &["readdir"], &["", "/"]);
     fixture.check(false, &["read"], &["other/file", "/srv/data"]);
+}
+
+#[test]
+fn paths_through_a_link_can_be_followed() {
+    let mut fixture = Fixture::new(|_, config, _| {
+        config.sandbox_readable = Some(vec!["~/project".into()]);
+    });
+    // As on systems where /bin is a link to /usr/bin.
+    fixture.policy.links = vec![("/bin".into(), "usr/bin".into())];
+    fixture.use_files(&[]);
+    fixture.check(true, &["walk"], &["/bin/sh", "/usr/bin/sh"]);
+    fixture.check(true, &["read"], &["/usr/bin/sh"]);
+    // Only the name: Syd decides the rest where the link leads.
+    fixture.check(false, &["read", "write"], &["/bin/sh"]);
+    fixture.check(false, &["walk"], &["/srv/data"]);
 }
 
 #[test]
