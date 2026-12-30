@@ -15,7 +15,7 @@ publish = false
 anyhow = "1"
 # Only the config loader and the sandbox policy are used, so the cloud
 # providers are left out.
-fnox = { version = "1.57", default-features = false }
+fnox = { version = "1.58", default-features = false }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
