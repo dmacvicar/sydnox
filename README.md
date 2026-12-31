@@ -186,8 +186,6 @@ allow/all-x+${SYDNOX_DIR}/images/***
 
 `SYDNOX_LOG=warn` shows what Syd refused.
 
-[docs/security.md](docs/security.md) lists what is protected, the known gaps, and every difference from fnox's sandbox.
-
 ## License
 
 Copyright (C) 2026 Duncan Mac-Vicar P. <duncan@mac-vicar.eu>
