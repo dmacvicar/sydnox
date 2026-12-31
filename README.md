@@ -1,14 +1,16 @@
 # sydnox
 
-sydnox is a Linux sandbox for commands that run behind the [fnox](https://github.com/jdx/fnox) credential proxy, such as coding agents. It is an alternative to fnox's built-in sandboxes. It reads the same `sandbox_*` settings and enforces them with [Syd](https://sydbox.exherbolinux.org/).
+sydnox is an alternative to [fnox](https://github.com/jdx/fnox)'s built-in sandboxes. It reads the same `sandbox_*` settings and enforces them with [Syd](https://sydbox.exherbolinux.org/).
 
-It adds two things:
+Syd overcomes some annoyances of bubblewrap and landlock built-in sandboxes. Ideally, syd support should could be built-in in fnox, but that requires discussion upstream. sydnox also adds two features:
 
 - **Rules per folder.** A `sydnox.syd-3` file changes the sandbox for one project and leaves your fnox config alone. Files add up from `/` down to the current folder.
 - **Syd's own rules.** They can match file names anywhere, and separate reading, writing and connecting.
 
+These features expose the full power of syd. You could in theory not use the `sandbox_` settings in fnox and rely only on native syd rules.
+
 > [!WARNING]
-> sydnox is experimental and has not been audited. It is not part of the fnox or Syd projects.
+> sydnox is an experiment. It is not part of the fnox or Syd projects.
 
 ## Quick setup
 
@@ -31,7 +33,7 @@ Run `mise trust` there. From then on, `claude` in any project below `~/src` runs
 
 You do not need to change `fnox.toml`. Its `sandbox_*` settings apply in sydnox too, and `sandbox = true` can stay: sydnox turns fnox's own sandbox off for the run.
 
-### Other ways to install
+### Install from source
 
 sydnox needs x86-64 Linux 5.19 or later. From source, it also needs Rust 1.95 or later and libseccomp's development files (`libseccomp-dev` on Debian and Ubuntu, `libseccomp` on Arch):
 
@@ -39,7 +41,7 @@ sydnox needs x86-64 Linux 5.19 or later. From source, it also needs Rust 1.95 or
 cargo install --locked --git https://github.com/dmacvicar/sydnox
 ```
 
-## Rules for one project
+## Using syd native rules
 
 An example I need myself: my agents share one proxy config, in `~/src/fnox.toml`, and one project needs libvirt.
 
@@ -57,8 +59,6 @@ domain = "api.github.com"
 
 # ... and every other rule
 ```
-
-That works with the bwrap sandbox. The Landlock one refuses all local sockets.
 
 With sydnox, the project has no `fnox.toml`, and one extra file with only what is different:
 
@@ -99,10 +99,6 @@ sydnox works on older kernels than fnox's Landlock sandbox because Syd does not 
 
 Use fnox's bwrap sandbox if you want a private `/tmp`, or if a command should not be able to change your repository's history. sydnox lets it commit, so it can also rewrite or delete local branches. sydnox does not run on macOS; fnox's sandbox does.
 
-### Switching
-
-Keep what applies everywhere in `fnox.toml`, and only the exceptions in `sydnox.syd-3`. You can then go back to fnox's sandbox with `fnox proxy run --sandbox -- claude`. fnox ignores `sydnox.syd-3`, so its rules stop applying, including any that hide files such as `.env`. Commits stop working too, as in the table above.
-
 ## Use
 
 ```sh
@@ -121,7 +117,7 @@ fnox's global options work too, as in `sydnox -P work proxy run -- claude`. For 
 
 With `sydnox run`, nothing removes secrets from the environment, so the command sees your shell's variables. If there is a fnox config, its `sandbox_*` settings still apply.
 
-## How it works with fnox
+## How it works
 
 fnox needs your secrets and the network, so it has to run outside the sandbox. The agent has to run inside. A sandbox covers a process and everything it starts, so it must begin after fnox and before the agent. sydnox therefore runs twice:
 
@@ -130,15 +126,16 @@ you type:   sydnox proxy run -- claude
 it runs:    fnox proxy run --no-sandbox -- sydnox __launch claude
 ```
 
+```
+sydnox                                reads the fnox config, builds the rules
+└─ fnox proxy run --no-sandbox        holds the secrets, runs the proxy
+   └─ sydnox                          becomes Syd
+      └─ command                      sandboxed, with everything it starts
+```
+
 The first sydnox works out the rules and is replaced by your installed fnox. fnox starts the second one, which turns on the sandbox and starts the agent. What the agent is makes no difference.
 
-The alternatives were worse:
-
-- **`fnox proxy run --no-sandbox -- sydnox run -- claude`** needs no `proxy run` in sydnox. But by then sydnox cannot see fnox's options, and fnox has removed `FNOX_AGE_KEY_FILE` from the environment. sydnox would not know every key file, and could leave one readable without saying so.
-- **fnox built into sydnox** still needs two processes. It would also put your secrets in sydnox's memory, and tie fnox's security fixes to sydnox releases.
-- **All of fnox's commands in sydnox** would include `fnox run`, another name for `fnox exec`. It gives a command your real secrets, without a sandbox.
-
-What this costs:
+sydnox needs to see fnox options and that presents some constraints on how the wrapping is designed. The ideal would be built-in support. The trade-offs:
 
 - sydnox has its own list of the fnox options that take a value. A new one in fnox has to be added there.
 - sydnox reads the config with the fnox library it was built with, and your installed fnox runs the proxy. If their versions differ, they may read it differently.
@@ -152,25 +149,7 @@ The last rule that matches wins, in this order:
 3. `sydnox.syd-3` in each folder from `/` down to the current one.
 4. Protections that no file can open: `sydnox.syd-3`, Git hooks and config, mise config and `fnox*.toml`.
 
-`sydnox policy` shows the result for the current folder:
-
-```
-$ sydnox policy
-Write      ~/src/infra, ~/.cache, ~/.npm, /tmp, /var/tmp, /dev/shm
-Read       everything that is not hidden
-Connect    the fnox proxy (only with `sydnox proxy run`)
-Hidden     ~/.ssh, ~/.aws, ~/.bash_history, ~/.mozilla, /run, other devices
-
-Your rules. They can change all of the above, and the last one wins:
-
-  ~/src/infra/sydnox.syd-3
-    allow/walk,stat,net/connect+/run/libvirt/***
-
-Always protected, whatever your rules say:
-
-Hidden     fnox*.toml
-Read-only  Git hooks and config, mise config, sydnox.syd-3, ~/.config/sydnox
-```
+`sydnox policy` shows the result for the current folder.
 
 A `sydnox.syd-3` in a cloned repository is used without asking, and can open anything except the last group. Run `sydnox policy` before you work in a project you do not trust.
 
@@ -203,15 +182,9 @@ allow/all-x+${SYDNOX_DIR}/images/***
 - To reach a path in a closed folder, a program must pass through the folders above it. sydnox adds `allow/walk` rules for that, which open nothing else.
 - If Syd does not accept a rule, the command does not start.
 
-## When something is denied
+## Logging
 
-`SYDNOX_LOG=warn` shows what Syd refused. These fail on purpose:
-
-- `git clone`, `git init`, `git submodule add` and `git push -u` in the project: they write `.git/config`.
-- Creating or changing `mise.toml`, `fnox.toml` or `sydnox.syd-3`, also by unpacking an archive or checking out a branch.
-- Programs with their own sandbox, such as Chromium, unless you turn theirs off.
-- X11, Wayland, tmux, D-Bus and Docker, and so `wl-copy` and `xclip`. To copy text, hold Shift and select it with the mouse.
-- Any network access with `sydnox run`.
+`SYDNOX_LOG=warn` shows what Syd refused.
 
 [docs/security.md](docs/security.md) lists what is protected, the known gaps, and every difference from fnox's sandbox.
 
