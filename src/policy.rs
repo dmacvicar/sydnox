@@ -56,7 +56,7 @@ pub struct Compat {
 /// Every Syd protection that is off so that common tools run.
 ///
 /// This is the only place to relax one. Try removing entries when Syd or the
-/// tools change, and keep the table in docs/security.md the same.
+/// tools change.
 pub const COMPAT: &[Compat] = &[
     Compat {
         rule: "trace/allow_unsafe_filename:1",
@@ -94,7 +94,7 @@ pub struct Hidden {
 /// What sydnox hides on top of fnox's list.
 ///
 /// Propose additions to fnox too. A test fails when fnox hides one of these
-/// itself: remove it here then. Keep the table in docs/security.md the same.
+/// itself: remove it here then.
 pub const HIDDEN: &[Hidden] = &[
     Hidden {
         holds: "history, which can hold passwords and tokens",

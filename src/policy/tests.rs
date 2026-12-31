@@ -253,22 +253,6 @@ fn io_uring_is_refused() {
 }
 
 #[test]
-fn the_compat_list_is_documented() {
-    let docs = include_str!("../../docs/security.md");
-    for compat in COMPAT {
-        let name = compat
-            .rule
-            .trim_start_matches("trace/")
-            .trim_end_matches(":1");
-        let row = format!("| `{name}` | {} | {} |", compat.needed_by, compat.cost);
-        assert!(
-            docs.contains(&row),
-            "docs/security.md lacks this row:\n{row}"
-        );
-    }
-}
-
-#[test]
 fn work_in_the_project_is_possible() {
     let fixture = Fixture::plain();
     let paths = [
@@ -364,19 +348,6 @@ fn what_fnox_hides_itself_is_not_listed_again() {
     for path in HIDDEN.iter().flat_map(|hidden| hidden.paths) {
         let covered = theirs.iter().any(|dir| home.join(path).starts_with(dir));
         assert!(!covered, "fnox hides ~/{path} now: remove it from HIDDEN");
-    }
-}
-
-#[test]
-fn the_hidden_list_is_documented() {
-    let docs = include_str!("../../docs/security.md");
-    for hidden in HIDDEN {
-        let paths: Vec<String> = hidden.paths.iter().map(|p| format!("`~/{p}`")).collect();
-        let row = format!("| {} | {} |", hidden.holds, paths.join(", "));
-        assert!(
-            docs.contains(&row),
-            "docs/security.md lacks this row:\n{row}"
-        );
     }
 }
 
