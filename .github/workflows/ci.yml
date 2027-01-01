@@ -16,7 +16,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y libseccomp-dev
+      - run: sudo apt-get update && sudo apt-get install -y gperf
+      - run: .github/libseccomp.sh "$RUNNER_TEMP/libseccomp" >> "$GITHUB_ENV"
       - run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
       # After rustup, so the cache key sees the rustc the build uses.
       - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
@@ -28,7 +29,7 @@ jobs:
             [tools]
             fnox = "latest"
             shellcheck = "latest"
-      - run: shellcheck tests/sandbox.sh
+      - run: shellcheck tests/sandbox.sh .github/libseccomp.sh
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked

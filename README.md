@@ -35,7 +35,7 @@ You do not need to change `fnox.toml`. Its `sandbox_*` settings apply in sydnox 
 
 ### Install from source
 
-sydnox needs x86-64 Linux 5.19 or later. From source, it also needs Rust 1.95 or later and libseccomp's development files (`libseccomp-dev` on Debian and Ubuntu, `libseccomp` on Arch):
+sydnox needs x86-64 Linux 5.19 or later. From source, it also needs Rust 1.95 or later and libseccomp 2.6 or later with its development files (`libseccomp-dev` on Debian and Ubuntu, `libseccomp` on Arch). Ubuntu 24.04 only has 2.5:
 
 ```sh
 cargo install --locked --git https://github.com/dmacvicar/sydnox

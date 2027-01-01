@@ -18,14 +18,12 @@ jobs:
       contents: write
     env:
       NAME: sydnox-x86_64-unknown-linux-gnu
-      # So that the binary does not need libseccomp installed.
-      LIBSECCOMP_LINK_TYPE: static
-      LIBSECCOMP_LIB_PATH: /usr/lib/x86_64-linux-gnu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y libseccomp-dev
+      - run: sudo apt-get update && sudo apt-get install -y gperf
+      - run: .github/libseccomp.sh "$RUNNER_TEMP/libseccomp" >> "$GITHUB_ENV"
       - run: rustup update stable --no-self-update && rustup default stable
       - name: Check that the tag is the version in Cargo.toml
         run: test "v$(cargo pkgid | sed 's/.*[#@]//')" = "$GITHUB_REF_NAME"
